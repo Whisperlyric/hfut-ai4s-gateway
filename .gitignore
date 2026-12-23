@@ -1,0 +1,10 @@
+node_modules/
+.npm-cache/
+.test-tmp-*/
+.test-live/
+data/
+*.cookie
+*.log
+webvpn-ticket.txt
+browser-profile/
+.env
