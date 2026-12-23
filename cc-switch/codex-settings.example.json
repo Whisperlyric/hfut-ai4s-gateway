@@ -1,0 +1,34 @@
+{
+  "auth": {
+    "OPENAI_API_KEY": "<HFUT_API_KEY>"
+  },
+  "config": "model_provider = \"hfut-local\"\nmodel = \"DeepSeek-V4.1-Flash\"\n\n[model_providers.hfut-local]\nname = \"HFUT AI (local gateway)\"\nbase_url = \"http://127.0.0.1:8787/v1\"\nenv_key = \"HFUT_API_KEY\"\nwire_api = \"chat\"\n",
+  "modelCatalog": {
+    "models": [
+      {
+        "model": "Qwen3.8-Flash",
+        "displayName": "Qwen3.8-Flash",
+        "contextWindow": 1000000,
+        "inputModalities": ["text", "image"]
+      },
+      {
+        "model": "DeepSeek-V4.1-Flash",
+        "displayName": "DeepSeek-V4.1-Flash",
+        "contextWindow": 1000000,
+        "inputModalities": ["text", "image"]
+      },
+      {
+        "model": "GLM-5.3",
+        "displayName": "GLM-5.3",
+        "contextWindow": 1000000,
+        "inputModalities": ["text", "image"]
+      },
+      {
+        "model": "GLM-5.3-Flash",
+        "displayName": "GLM-5.3-Flash",
+        "contextWindow": 1000000,
+        "inputModalities": ["text", "image"]
+      }
+    ]
+  }
+}

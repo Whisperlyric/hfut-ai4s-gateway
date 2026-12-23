@@ -1,0 +1,28 @@
+# Add this provider under llm-pi-ai.config.providers in the DSH desktop profile.
+# The local gateway must be running at http://127.0.0.1:8787.
+hfut-local:
+  displayName: HFUT AI (local gateway)
+  apiKeyEnv: HFUT_API_KEY
+  api: openai-completions
+  baseURL: http://127.0.0.1:8787/v1
+  models:
+    - id: Qwen3.8-Flash
+      name: Qwen3.8-Flash
+      input:
+        - text
+        - image
+    - id: DeepSeek-V4.1-Flash
+      name: DeepSeek-V4.1-Flash
+      input:
+        - text
+        - image
+    - id: GLM-5.3
+      name: GLM-5.3
+      input:
+        - text
+        - image
+    - id: GLM-5.3-Flash
+      name: GLM-5.3-Flash
+      input:
+        - text
+        - image

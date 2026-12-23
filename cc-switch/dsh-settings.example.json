@@ -1,0 +1,33 @@
+{
+  "displayName": "HFUT AI (local gateway)",
+  "name": "HFUT AI (local gateway)",
+  "apiKeyEnv": "HFUT_API_KEY",
+  "api": "openai-completions",
+  "baseURL": "http://127.0.0.1:8787/v1",
+  "models": {
+    "Qwen3.8-Flash": {
+      "id": "Qwen3.8-Flash",
+      "name": "Qwen3.8-Flash",
+      "limit": {}
+    },
+    "DeepSeek-V4.1-Flash": {
+      "id": "DeepSeek-V4.1-Flash",
+      "name": "DeepSeek-V4.1-Flash",
+      "limit": {}
+    },
+    "GLM-5.3": {
+      "id": "GLM-5.3",
+      "name": "GLM-5.3",
+      "limit": {}
+    },
+    "GLM-5.3-Flash": {
+      "id": "GLM-5.3-Flash",
+      "name": "GLM-5.3-Flash",
+      "limit": {}
+    }
+  },
+  "options": {
+    "baseURL": "http://127.0.0.1:8787/v1",
+    "headers": {}
+  }
+}
