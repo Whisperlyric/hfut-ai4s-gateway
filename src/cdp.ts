@@ -4,6 +4,7 @@ interface PendingCommand {
   timer: NodeJS.Timeout;
 }
 
+/** Minimal client for the browser-level DevTools endpoint (`/json/version`). */
 export class CdpClient {
   private readonly socket: any;
   private nextId = 1;
@@ -135,20 +136,4 @@ export interface CdpCookie {
   value: string;
   domain: string;
   path?: string;
-}
-
-export async function readBrowserCookies(webSocketUrl: string): Promise<CdpCookie[]> {
-  const client = await CdpClient.connect(webSocketUrl, 5000);
-  try {
-    try {
-      const result = await client.send('Storage.getCookies', {}, 5000);
-      if (Array.isArray(result?.cookies)) return result.cookies as CdpCookie[];
-    } catch {
-      // Some Chromium builds expose cookies only via Network.getAllCookies.
-    }
-    const result = await client.send('Network.getAllCookies', {}, 5000);
-    return Array.isArray(result?.cookies) ? (result.cookies as CdpCookie[]) : [];
-  } finally {
-    client.close();
-  }
 }

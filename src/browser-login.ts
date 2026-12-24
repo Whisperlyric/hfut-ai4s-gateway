@@ -5,6 +5,8 @@ import path from 'node:path';
 import type { GatewayConfig } from './config.ts';
 import type { CookieStore } from './cookie-store.ts';
 import { CdpClient, waitForCdp, type CdpCookie } from './cdp.ts';
+import type { LoginDriver } from './login.ts';
+import { probeTicket } from './webvpn.ts';
 
 const WINDOWS_BROWSERS = [
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
@@ -46,6 +48,22 @@ function isPortInUse(port: number): Promise<boolean> {
   });
 }
 
+/** Asks the OS for a port nobody is listening on. */
+function findFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = address && typeof address === 'object' ? address.port : 0;
+      server.close(() => {
+        if (port) resolve(port);
+        else reject(new Error('Could not find a free CDP port'));
+      });
+    });
+  });
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -69,63 +87,115 @@ export function findBrowserExecutable(config: GatewayConfig): string {
   );
 }
 
-async function getCookies(client: CdpClient): Promise<CdpCookie[]> {
-  try {
-    const result = await client.send('Storage.getCookies', {}, 5000);
-    if (Array.isArray(result?.cookies)) return result.cookies as CdpCookie[];
-  } catch {
-    // Fall through to the older Network command.
-  }
-  const result = await client.send('Network.getAllCookies', {}, 5000);
-  return Array.isArray(result?.cookies) ? (result.cookies as CdpCookie[]) : [];
+/** The ticket cookie currently held by the login browser, as a Cookie header. */
+async function readTicketCookie(client: CdpClient, config: GatewayConfig): Promise<string | null> {
+  // Storage.getCookies is the only cookie command that exists on the browser-level
+  // endpoint; Network.getAllCookies is not available there.
+  const result = await client.send('Storage.getCookies', {}, 5000);
+  const cookies: CdpCookie[] = Array.isArray(result?.cookies) ? result.cookies : [];
+  const ticket = cookies.find(
+    (cookie) =>
+      cookie.name === config.cookieName &&
+      cookie.value &&
+      cookie.domain.includes('webvpn.hfut.edu.cn'),
+  );
+  return ticket ? `${ticket.name}=${ticket.value}` : null;
 }
 
-export class BrowserLogin {
+export interface TicketWaitOptions {
+  readTicket: () => Promise<string | null>;
+  validate: (ticket: string) => Promise<boolean>;
+  isAlive: () => boolean;
+  timeoutMs: number;
+  intervalMs?: number;
+  minValidationIntervalMs?: number;
+  log?: (message: string) => void;
+}
+
+/**
+ * Polls the browser until it holds a ticket the WebVPN accepts. The WebVPN sets
+ * the ticket cookie on the first anonymous request, so a cookie that merely
+ * exists says nothing about whether the user has signed in.
+ */
+export async function waitForAuthenticatedTicket(options: TicketWaitOptions): Promise<string> {
+  const intervalMs = options.intervalMs ?? 500;
+  const minGapMs = options.minValidationIntervalMs ?? 1500;
+  const deadline = Date.now() + options.timeoutMs;
+  let candidate: string | null = null;
+  let lastValidationAt = 0;
+  let lastError: string | null = null;
+  let announcedUnauthenticated = false;
+
+  while (Date.now() < deadline) {
+    if (!options.isAlive()) {
+      throw new Error('Login browser exited before the WebVPN ticket was obtained');
+    }
+    try {
+      const ticket = await options.readTicket();
+      // A changed value is checked right away: signing in replaces the anonymous ticket.
+      if (ticket && ticket !== candidate) {
+        candidate = ticket;
+        lastValidationAt = 0;
+      }
+      if (candidate && Date.now() - lastValidationAt >= minGapMs) {
+        lastValidationAt = Date.now();
+        if (await options.validate(candidate)) return candidate;
+        if (!announcedUnauthenticated) {
+          announcedUnauthenticated = true;
+          options.log?.('Found a WebVPN ticket that is not authenticated yet; waiting for login');
+        }
+      }
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+      if (!options.isAlive()) {
+        throw new Error(`Login browser exited while reading cookies: ${lastError}`);
+      }
+    }
+    await sleep(intervalMs);
+  }
+  throw new Error(
+    `Timed out waiting for WebVPN login after ${Math.round(options.timeoutMs / 1000)}s` +
+      (lastError ? ` (${lastError})` : ''),
+  );
+}
+
+/**
+ * Opens the WebVPN login page in a dedicated browser profile and waits until the
+ * user has signed in. Only the WebVPN ticket is stored; the CAS password and the
+ * captcha stay in the browser.
+ */
+export class BrowserLogin implements LoginDriver {
   private readonly config: GatewayConfig;
   private readonly store: CookieStore;
   private readonly log: (message: string) => void;
-  private pending: Promise<void> | null = null;
-  private lastError: string | null = null;
+  private readonly validateTicket: (ticket: string) => Promise<boolean>;
 
-  constructor(config: GatewayConfig, store: CookieStore, log: (message: string) => void) {
+  constructor(
+    config: GatewayConfig,
+    store: CookieStore,
+    log: (message: string) => void,
+    hooks: { validate?: (ticket: string) => Promise<boolean> } = {},
+  ) {
     this.config = config;
     this.store = store;
     this.log = log;
+    this.validateTicket =
+      hooks.validate ??
+      (async (ticket) => (await probeTicket(config.webvpnBase, ticket, config.ticketProbeTimeoutMs)) !== 'expired');
   }
 
-  isPending(): boolean {
-    return this.pending !== null;
-  }
-
-  getLastError(): string | null {
-    return this.lastError;
-  }
-
-  login(): Promise<void> {
-    if (this.pending) return this.pending;
-    this.pending = this.doLogin()
-      .catch((error) => {
-        this.lastError = error instanceof Error ? error.message : String(error);
-        throw error;
-      })
-      .finally(() => {
-        this.pending = null;
-      });
-    return this.pending;
-  }
-
-  private async doLogin(): Promise<void> {
-    if (await isPortInUse(this.config.cdpPort)) {
+  async login(): Promise<void> {
+    const port = this.config.cdpPort || (await findFreePort());
+    if (this.config.cdpPort && (await isPortInUse(port))) {
       throw new Error(
-        `CDP port ${this.config.cdpPort} is already in use. Close the existing debug browser or set HFUT_AI_CDP_PORT.`,
+        `CDP port ${port} is already in use. Close the existing debug browser or unset HFUT_AI_CDP_PORT to pick a free port automatically.`,
       );
     }
 
     const executable = findBrowserExecutable(this.config);
     fs.mkdirSync(this.config.browserProfileDir, { recursive: true });
     const args = [
-      `--remote-debugging-port=${this.config.cdpPort}`,
-      '--remote-allow-origins=*',
+      `--remote-debugging-port=${port}`,
       `--user-data-dir=${this.config.browserProfileDir}`,
       '--no-first-run',
       '--no-default-browser-check',
@@ -139,61 +209,40 @@ export class BrowserLogin {
       windowsHide: false,
     });
     let exited = false;
-    child.once('exit', () => {
-      exited = true;
+    const exitedEarly = new Promise<never>((_, reject) => {
+      child.once('error', (error) => {
+        exited = true;
+        reject(new Error(`Could not start the login browser: ${error.message}`));
+      });
+      child.once('exit', (code) => {
+        exited = true;
+        reject(new Error(`Login browser exited before its debugging port was ready (code ${code})`));
+      });
     });
-    child.once('error', (error) => {
-      exited = true;
-      this.lastError = error.message;
-    });
+    // The browser exits again at the end of a successful login and settles this
+    // promise; the race is over by then, so it must not surface as an error.
+    exitedEarly.catch(() => {});
 
-    let browserWsUrl: string | null = null;
     let cdp: CdpClient | null = null;
-    let launchedByUs = true;
     try {
-      browserWsUrl = await waitForCdp(this.config.cdpPort, 30000);
+      const browserWsUrl = await Promise.race([waitForCdp(port, 30000), exitedEarly]);
       cdp = await CdpClient.connect(browserWsUrl, 5000);
-
-      const deadline = Date.now() + this.config.loginTimeoutMs;
-      let lastCookieError: string | null = null;
-      while (Date.now() < deadline) {
-        if (launchedByUs && exited) {
-          throw new Error('Login browser exited before the WebVPN ticket was obtained');
-        }
-        try {
-          const cookies = await getCookies(cdp);
-          const ticket = cookies.find(
-            (cookie) =>
-              cookie.name === this.config.cookieName &&
-              cookie.value &&
-              cookie.domain.includes('webvpn.hfut.edu.cn'),
-          );
-          if (ticket) {
-            this.store.setHeader(`${ticket.name}=${ticket.value}`);
-            this.lastError = null;
-            this.log('Captured WebVPN ticket; closing login browser');
-            return;
-          }
-        } catch (error) {
-          lastCookieError = error instanceof Error ? error.message : String(error);
-          if (exited) {
-            throw new Error(`Login browser exited while reading cookies: ${lastCookieError}`);
-          }
-        }
-        await sleep(500);
-      }
-      throw new Error(
-        `Timed out waiting for WebVPN login after ${Math.round(this.config.loginTimeoutMs / 1000)}s` +
-          (lastCookieError ? ` (${lastCookieError})` : ''),
-      );
+      const client = cdp;
+      const ticket = await waitForAuthenticatedTicket({
+        readTicket: () => readTicketCookie(client, this.config),
+        validate: this.validateTicket,
+        isAlive: () => !exited,
+        timeoutMs: this.config.loginTimeoutMs,
+        log: (message) => this.log(message),
+      });
+      this.store.setHeader(ticket);
+      this.log('Captured an authenticated WebVPN ticket; closing login browser');
     } finally {
       if (cdp) {
-        if (launchedByUs) {
-          try {
-            await cdp.send('Browser.close', {}, 2000);
-          } catch {
-            // The browser may close the socket before replying.
-          }
+        try {
+          await cdp.send('Browser.close', {}, 2000);
+        } catch {
+          // The browser may close the socket before replying.
         }
         cdp.close();
       }

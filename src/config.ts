@@ -3,22 +3,20 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-export type Mode = 'auto' | 'direct' | 'webvpn';
-
 export interface GatewayConfig {
   host: string;
   port: number;
-  mode: Mode;
-  directBase: string;
   webvpnBase: string;
   webvpnLoginUrl: string;
   cookieName: string;
   cookieFile: string;
   browserProfileDir: string;
   browserExecutable: string | undefined;
+  /** 0 picks a free port for every login. */
   cdpPort: number;
   loginTimeoutMs: number;
   loginCooldownMs: number;
+  /** How long a successful ticket check is reused before the ticket is checked again. */
   ticketCacheMs: number;
   ticketProbeTimeoutMs: number;
   maxConcurrency: number;
@@ -29,14 +27,11 @@ export interface GatewayConfig {
   connectTimeoutMs: number;
   adminToken: string;
   adminTokenFile: string;
-  stateFile: string;
   dataDir: string;
   maxBodyBytes: number;
-  directProbeTimeoutMs: number;
   verbose: boolean;
 }
 
-export const DEFAULT_DIRECT_BASE = 'http://172.31.243.207/v1';
 export const DEFAULT_WEBVPN_BASE =
   'https://webvpn.hfut.edu.cn/http/77726476706e69737468656265737421a1a013d2746126022a5bc7fec802/v1';
 export const DEFAULT_WEBVPN_LOGIN_URL = 'https://webvpn.hfut.edu.cn/login?cas_login=true';
@@ -54,11 +49,6 @@ function parseIntEnv(name: string, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
 }
 
-function parseMode(value: string | undefined): Mode | undefined {
-  if (value === 'auto' || value === 'direct' || value === 'webvpn') return value;
-  return undefined;
-}
-
 export function defaultDataDir(): string {
   if (process.platform === 'win32') {
     const base = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
@@ -68,15 +58,6 @@ export function defaultDataDir(): string {
     return path.join(os.homedir(), 'Library', 'Application Support', 'hfut-ai-gateway');
   }
   return path.join(os.homedir(), '.local', 'share', 'hfut-ai-gateway');
-}
-
-function readStateMode(file: string): Mode | undefined {
-  try {
-    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { mode?: unknown };
-    return parseMode(typeof raw.mode === 'string' ? raw.mode : undefined);
-  } catch {
-    return undefined;
-  }
 }
 
 function ensureDir(dir: string): void {
@@ -104,16 +85,11 @@ export function loadConfig(overrides: Partial<GatewayConfig> = {}): GatewayConfi
   const dataDir = overrides.dataDir ?? env('HFUT_AI_DATA_DIR') ?? defaultDataDir();
   ensureDir(dataDir);
 
-  const stateFile = overrides.stateFile ?? path.join(dataDir, 'state.json');
   const adminTokenFile = overrides.adminTokenFile ?? path.join(dataDir, 'admin-token.txt');
   const adminToken =
     overrides.adminToken ??
     env('HFUT_AI_ADMIN_TOKEN') ??
     ensureAdminToken(adminTokenFile);
-
-  const envMode = parseMode(env('HFUT_AI_MODE'));
-  const fileMode = readStateMode(stateFile);
-  const mode: Mode = overrides.mode ?? envMode ?? fileMode ?? 'auto';
 
   const maxConcurrency = Math.max(
     1,
@@ -123,8 +99,6 @@ export function loadConfig(overrides: Partial<GatewayConfig> = {}): GatewayConfi
   return {
     host: '127.0.0.1',
     port: overrides.port ?? parseIntEnv('HFUT_AI_PORT', 8787),
-    mode,
-    directBase: overrides.directBase ?? env('HFUT_AI_DIRECT_BASE') ?? DEFAULT_DIRECT_BASE,
     webvpnBase: overrides.webvpnBase ?? env('HFUT_AI_WEBVPN_BASE') ?? DEFAULT_WEBVPN_BASE,
     webvpnLoginUrl:
       overrides.webvpnLoginUrl ?? env('HFUT_AI_LOGIN_URL') ?? DEFAULT_WEBVPN_LOGIN_URL,
@@ -151,11 +125,8 @@ export function loadConfig(overrides: Partial<GatewayConfig> = {}): GatewayConfi
       overrides.connectTimeoutMs ?? parseIntEnv('HFUT_AI_CONNECT_TIMEOUT_MS', 15000),
     adminToken,
     adminTokenFile,
-    stateFile,
     dataDir,
     maxBodyBytes: overrides.maxBodyBytes ?? 64 * 1024 * 1024,
-    directProbeTimeoutMs:
-      overrides.directProbeTimeoutMs ?? parseIntEnv('HFUT_AI_PROBE_TIMEOUT_MS', 1000),
     verbose: overrides.verbose ?? env('HFUT_AI_LOG') !== '0',
   };
 }
