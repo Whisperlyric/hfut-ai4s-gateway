@@ -1,3 +1,4 @@
 @echo off
-cd /d "%~dp0"
-node src\index.ts
+node "%~dp0bin\hfut-ai4s-gateway.js" start %*
+echo.
+pause

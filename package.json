@@ -9,12 +9,18 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "start": "node src/index.ts",
+    "start": "node bin/hfut-ai4s-gateway.js start",
     "test": "node --test test/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "stop": "node bin/hfut-ai4s-gateway.js stop",
+    "serve": "node src/index.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "typescript": "^5.7.3"
+  },
+  "bin": {
+    "hfut-ai4s-gateway": "./bin/hfut-ai4s-gateway.js",
+    "hfut-ai4s": "./bin/hfut-ai4s-gateway.js"
   }
 }
