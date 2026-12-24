@@ -123,6 +123,8 @@ export async function startGateway(options: {
   dir: string;
   upstreamPort: number;
   login?: LoginDriver;
+  /** Called when the admin API asks the gateway to shut down. */
+  onShutdown?: () => void;
   overrides?: Record<string, unknown>;
 }): Promise<{ gateway: HfutGateway; base: string }> {
   const config = loadConfig({
@@ -142,7 +144,10 @@ export async function startGateway(options: {
     verbose: false,
     ...options.overrides,
   } as Partial<GatewayConfig>);
-  const gateway = new HfutGateway(config, options.login ? { login: options.login } : {});
+  const gateway = new HfutGateway(config, {
+    ...(options.login ? { login: options.login } : {}),
+    ...(options.onShutdown ? { onShutdown: options.onShutdown } : {}),
+  });
   const address = await gateway.start();
   return { gateway, base: `http://127.0.0.1:${address.port}` };
 }

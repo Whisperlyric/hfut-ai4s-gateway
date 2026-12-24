@@ -1,8 +1,11 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import pkg from '../package.json' with { type: 'json' };
 import type { GatewayConfig } from './config.ts';
 import { CookieStore } from './cookie-store.ts';
+import { FileLog } from './file-log.ts';
 import { BrowserLogin } from './browser-login.ts';
 import { LoginCoordinator, type LoginDriver } from './login.ts';
 import { AsyncSemaphore, withSlot } from './queue.ts';
@@ -23,10 +26,14 @@ export class HfutGateway {
   readonly semaphore: AsyncSemaphore;
   private server: http.Server | null = null;
   private lastError: string | null = null;
+  private fileLog: FileLog | null = null;
+  private readonly onShutdown: (() => void) | null;
+  private readonly startedAt = new Date();
 
-  constructor(config: GatewayConfig, deps: { login?: LoginDriver } = {}) {
+  constructor(config: GatewayConfig, deps: { login?: LoginDriver; onShutdown?: () => void } = {}) {
     this.config = config;
     this.cookieStore = new CookieStore(config.cookieFile);
+    this.onShutdown = deps.onShutdown ?? null;
     const driver = deps.login ?? new BrowserLogin(config, this.cookieStore, (message) => this.log(message));
     this.login = new LoginCoordinator(driver, {
       cooldownMs: config.loginCooldownMs,
@@ -36,10 +43,16 @@ export class HfutGateway {
     this.semaphore = new AsyncSemaphore(config.maxConcurrency);
   }
 
+  /** Sends log lines to a file as well, for a gateway that runs without a console window. */
+  attachFileLog(log: FileLog | null): void {
+    this.fileLog = log;
+  }
+
   log(message: string): void {
     if (this.config.verbose) {
-      const time = new Date().toISOString();
-      console.log(`[${time}] ${message}`);
+      const line = `[${new Date().toISOString()}] ${message}`;
+      console.log(line);
+      this.fileLog?.write(line);
     }
   }
 
@@ -54,19 +67,26 @@ export class HfutGateway {
       server.listen(this.config.port, this.config.host, () => resolve());
     });
     const address = this.server.address() as AddressInfo;
-    this.log(`Gateway listening on http://${this.config.host}:${address.port}`);
+    this.log(`${pkg.name} ${pkg.version} listening on http://${this.config.host}:${address.port}`);
     this.log(`WebVPN base: ${this.config.webvpnBase}`);
     this.log(`Data directory: ${this.config.dataDir}`);
     this.log(`Admin token file: ${this.config.adminTokenFile}`);
     return { host: this.config.host, port: address.port };
   }
 
+  /** Stops listening; requests already in flight may finish, but not for longer than ten seconds. */
   async stop(): Promise<void> {
     if (!this.server) return;
     const server = this.server;
     this.server = null;
     await new Promise<void>((resolve, reject) => {
-      server.close((error) => (error ? reject(error) : resolve()));
+      const force = setTimeout(() => server.closeAllConnections(), 10000);
+      server.close((error) => {
+        clearTimeout(force);
+        if (error) reject(error);
+        else resolve();
+      });
+      server.closeIdleConnections();
     });
   }
 
@@ -112,6 +132,8 @@ export class HfutGateway {
   }
 
   private isAdminAuthorized(request: IncomingMessage): boolean {
+    // Before the data directory is set up there is no token, and nothing may pass with an empty one.
+    if (!this.config.adminToken) return false;
     const supplied = request.headers['x-admin-token'];
     if (typeof supplied !== 'string') return false;
     const expectedBuffer = Buffer.from(this.config.adminToken);
@@ -139,6 +161,10 @@ export class HfutGateway {
       if (path === '/health') {
         this.sendJson(response, 200, {
           ok: true,
+          name: pkg.name,
+          version: pkg.version,
+          pid: process.pid,
+          startedAt: this.startedAt.toISOString(),
           cookie: this.cookieStore.status(),
           queue: this.semaphore.stats(),
           login: this.login.status(),
@@ -277,8 +303,18 @@ export class HfutGateway {
     }
 
     if (path === '/admin/login' && method === 'POST') {
+      const body = await this.readJsonBody(request);
+      if (body.fresh === true) this.clearBrowserProfile();
       await this.login.login({ force: true });
       this.sendJson(response, 200, { ok: true, cookie: this.cookieStore.status() });
+      return;
+    }
+
+    if (path === '/admin/shutdown' && method === 'POST') {
+      this.sendJson(response, 200, { ok: true });
+      this.log('Shutdown requested through the admin API');
+      // The reply is on its way; stopping right now would cut it off.
+      setImmediate(() => this.onShutdown?.());
       return;
     }
 
@@ -295,6 +331,31 @@ export class HfutGateway {
     }
 
     this.sendJson(response, 404, { error: { message: 'Admin route not found', type: 'not_found' } });
+  }
+
+  /**
+   * Drops the login browser's profile so that the next sign-in goes through the
+   * full CAS login again. The profile otherwise keeps the WebVPN session, which
+   * makes a plain re-login hand back the same ticket without anyone signing in.
+   */
+  private clearBrowserProfile(): void {
+    if (this.login.status().pending) {
+      throw new GatewayHttpError(
+        409,
+        'A login is already in progress; wait for it to finish before starting a fresh one',
+        'login_pending',
+      );
+    }
+    try {
+      fs.rmSync(this.config.browserProfileDir, { recursive: true, force: true });
+    } catch (error) {
+      throw new GatewayHttpError(
+        503,
+        `Could not clear the browser profile: ${error instanceof Error ? error.message : String(error)}`,
+        'profile_busy',
+      );
+    }
+    this.log('Admin cleared the login browser profile');
   }
 
   private async handleV1(

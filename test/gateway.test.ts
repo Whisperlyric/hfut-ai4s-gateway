@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
+import pkg from '../package.json' with { type: 'json' };
 import type { HfutGateway } from '../src/gateway.ts';
 import {
   COOKIE_NAME,
@@ -212,6 +215,80 @@ test('admin routes require a token and manage the ticket', async () => {
     assert.equal(none.ticketValid, null);
 
     assert.equal((await fetch(`${gw.base}/admin/mode`, { method: 'POST', headers, body: '{}' })).status, 404);
+  } finally {
+    if (gw) await gw.gateway.stop();
+    await upstream.close();
+    removeDir(dir);
+  }
+});
+
+test('health names the gateway and the admin API can stop it', async () => {
+  const dir = tempDir();
+  const upstream = await startMockWebvpn();
+  let shutdowns = 0;
+  let gw: Awaited<ReturnType<typeof startGateway>> | null = null;
+  try {
+    upstream.validTickets.add(`${COOKIE_NAME}=t1`);
+    gw = await startGateway({
+      dir,
+      upstreamPort: upstream.port,
+      onShutdown: () => {
+        shutdowns += 1;
+      },
+    });
+    setTicket(gw.gateway, 't1');
+
+    const health = await (await fetch(`${gw.base}/health`)).json();
+    assert.equal(health.name, pkg.name);
+    assert.equal(health.version, pkg.version);
+    assert.equal(health.pid, process.pid);
+    assert.equal(typeof health.startedAt, 'string');
+    assert.equal(health.cookie.hasCookie, true);
+
+    assert.equal((await fetch(`${gw.base}/admin/shutdown`, { method: 'POST' })).status, 401);
+    const reply = await fetch(`${gw.base}/admin/shutdown`, {
+      method: 'POST',
+      headers: { 'x-admin-token': 'test-admin-token' },
+    });
+    assert.equal(reply.status, 200);
+    assert.deepEqual(await reply.json(), { ok: true });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(shutdowns, 1);
+  } finally {
+    if (gw) await gw.gateway.stop();
+    await upstream.close();
+    removeDir(dir);
+  }
+});
+
+test('a plain re-login keeps the browser profile; a fresh one clears it first', async () => {
+  const dir = tempDir();
+  const upstream = await startMockWebvpn();
+  const login = loginStub();
+  let gw: Awaited<ReturnType<typeof startGateway>> | null = null;
+  try {
+    upstream.validTickets.add(`${COOKIE_NAME}=t1`);
+    gw = await startGateway({ dir, upstreamPort: upstream.port, login });
+    const profile = gw.gateway.config.browserProfileDir;
+    fs.mkdirSync(path.join(profile, 'Default'), { recursive: true });
+    fs.writeFileSync(path.join(profile, 'Default', 'Preferences'), '{}');
+    const headers = { 'x-admin-token': 'test-admin-token', 'Content-Type': 'application/json' };
+
+    assert.equal((await fetch(`${gw.base}/admin/login`, { method: 'POST', headers, body: '{}' })).status, 200);
+    assert.equal(fs.existsSync(path.join(profile, 'Default', 'Preferences')), true);
+
+    assert.equal(
+      (
+        await fetch(`${gw.base}/admin/login`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ fresh: true }),
+        })
+      ).status,
+      200,
+    );
+    assert.equal(fs.existsSync(profile), false);
+    assert.equal(login.calls, 2);
   } finally {
     if (gw) await gw.gateway.stop();
     await upstream.close();

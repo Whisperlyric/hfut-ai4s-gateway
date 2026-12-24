@@ -4,9 +4,6 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import pkg from '../package.json' with { type: 'json' };
 
-export const APP_NAME = pkg.name;
-export const APP_VERSION = pkg.version;
-
 export interface GatewayConfig {
   host: string;
   port: number;
@@ -32,9 +29,20 @@ export interface GatewayConfig {
   adminToken: string;
   adminTokenFile: string;
   dataDir: string;
+  /** False when `HFUT_AI_DATA_DIR` names the directory; only the default one can be carried over from the old name. */
+  dataDirIsDefault: boolean;
+  /** Where the data directory was moved from on this start, when the pre-rename directory was carried over. */
+  dataDirMovedFrom: string | null;
+  logFile: string;
+  logMaxBytes: number;
   maxBodyBytes: number;
   verbose: boolean;
 }
+
+export const APP_NAME = pkg.name;
+export const APP_VERSION = pkg.version;
+/** Data directory name used before the package was renamed. */
+const LEGACY_DATA_DIR_NAME = 'hfut-ai-gateway';
 
 export const DEFAULT_WEBVPN_BASE =
   'https://webvpn.hfut.edu.cn/http/77726476706e69737468656265737421a1a013d2746126022a5bc7fec802/v1';
@@ -64,17 +72,42 @@ export function defaultDataDir(): string {
   return path.join(os.homedir(), '.local', 'share', APP_NAME);
 }
 
+/**
+ * Carries the data directory of the pre-rename version over the first time the
+ * gateway starts under its new name, so the ticket, admin token and browser
+ * profile survive the rename. Returns the old path, or null when there was
+ * nothing to move or the old version still has the directory in use.
+ */
+export function migrateLegacyDataDir(target: string): string | null {
+  if (fs.existsSync(target)) return null;
+  const legacy = path.join(path.dirname(target), LEGACY_DATA_DIR_NAME);
+  if (!fs.existsSync(legacy)) return null;
+  try {
+    fs.renameSync(legacy, target);
+  } catch {
+    return null;
+  }
+  return legacy;
+}
+
 function ensureDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true });
 }
 
-function ensureAdminToken(file: string): string {
+/** The stored admin token, or an empty string when there is none. Never creates one. */
+function readAdminToken(file: string): string {
   try {
     const existing = fs.readFileSync(file, 'utf8').trim();
     if (existing.length >= 16) return existing;
   } catch {
-    // Create a new token below.
+    // No token yet.
   }
+  return '';
+}
+
+function ensureAdminToken(file: string): string {
+  const existing = readAdminToken(file);
+  if (existing) return existing;
   const token = crypto.randomBytes(24).toString('hex');
   fs.writeFileSync(file, token + '\n', { encoding: 'utf8', mode: 0o600 });
   try {
@@ -85,15 +118,11 @@ function ensureAdminToken(file: string): string {
   return token;
 }
 
-export function loadConfig(overrides: Partial<GatewayConfig> = {}): GatewayConfig {
-  const dataDir = overrides.dataDir ?? env('HFUT_AI_DATA_DIR') ?? defaultDataDir();
-  ensureDir(dataDir);
-
+/** Works out paths and settings from the overrides and the environment. Touches nothing on disk. */
+export function resolveConfig(overrides: Partial<GatewayConfig> = {}): GatewayConfig {
+  const customDataDir = overrides.dataDir ?? env('HFUT_AI_DATA_DIR');
+  const dataDir = customDataDir ?? defaultDataDir();
   const adminTokenFile = overrides.adminTokenFile ?? path.join(dataDir, 'admin-token.txt');
-  const adminToken =
-    overrides.adminToken ??
-    env('HFUT_AI_ADMIN_TOKEN') ??
-    ensureAdminToken(adminTokenFile);
 
   const maxConcurrency = Math.max(
     1,
@@ -127,10 +156,33 @@ export function loadConfig(overrides: Partial<GatewayConfig> = {}): GatewayConfi
     maxRetryDelayMs: overrides.maxRetryDelayMs ?? parseIntEnv('HFUT_AI_RETRY_MAX_MS', 10000),
     connectTimeoutMs:
       overrides.connectTimeoutMs ?? parseIntEnv('HFUT_AI_CONNECT_TIMEOUT_MS', 15000),
-    adminToken,
+    adminToken: overrides.adminToken ?? env('HFUT_AI_ADMIN_TOKEN') ?? readAdminToken(adminTokenFile),
     adminTokenFile,
     dataDir,
+    dataDirIsDefault: customDataDir === undefined,
+    dataDirMovedFrom: null,
+    logFile: overrides.logFile ?? env('HFUT_AI_LOG_FILE') ?? path.join(dataDir, 'gateway.log'),
+    logMaxBytes: overrides.logMaxBytes ?? 1024 * 1024,
     maxBodyBytes: overrides.maxBodyBytes ?? 64 * 1024 * 1024,
     verbose: overrides.verbose ?? env('HFUT_AI_LOG') !== '0',
   };
+}
+
+/**
+ * Creates the data directory and the admin token, carrying over the pre-rename
+ * directory on the way. Meant to run once the gateway owns its port: a second
+ * instance that fails to bind must not move the first one's files.
+ */
+export function initializeDataDir(config: GatewayConfig): string | null {
+  const movedFrom = config.dataDirIsDefault ? migrateLegacyDataDir(config.dataDir) : null;
+  ensureDir(config.dataDir);
+  config.dataDirMovedFrom = movedFrom;
+  if (!config.adminToken) config.adminToken = ensureAdminToken(config.adminTokenFile);
+  return movedFrom;
+}
+
+export function loadConfig(overrides: Partial<GatewayConfig> = {}): GatewayConfig {
+  const config = resolveConfig(overrides);
+  initializeDataDir(config);
+  return config;
 }

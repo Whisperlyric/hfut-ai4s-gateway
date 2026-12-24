@@ -222,6 +222,11 @@ export class BrowserLogin implements LoginDriver {
     // The browser exits again at the end of a successful login and settles this
     // promise; the race is over by then, so it must not surface as an error.
     exitedEarly.catch(() => {});
+    // A gateway that exits while the login is still open must not leave the browser behind.
+    const killBrowserOnExit = (): void => {
+      if (!exited) child.kill();
+    };
+    process.on('exit', killBrowserOnExit);
 
     let cdp: CdpClient | null = null;
     try {
@@ -238,6 +243,7 @@ export class BrowserLogin implements LoginDriver {
       this.store.setHeader(ticket);
       this.log('Captured an authenticated WebVPN ticket; closing login browser');
     } finally {
+      process.removeListener('exit', killBrowserOnExit);
       if (cdp) {
         try {
           await cdp.send('Browser.close', {}, 2000);
