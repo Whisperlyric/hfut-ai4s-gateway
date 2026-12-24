@@ -8,3 +8,4 @@ data/
 webvpn-ticket.txt
 browser-profile/
 .env
+.idea/
