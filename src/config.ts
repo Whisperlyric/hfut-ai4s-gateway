@@ -2,6 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import pkg from '../package.json' with { type: 'json' };
+
+export const APP_NAME = pkg.name;
+export const APP_VERSION = pkg.version;
 
 export interface GatewayConfig {
   host: string;
@@ -52,12 +56,12 @@ function parseIntEnv(name: string, fallback: number): number {
 export function defaultDataDir(): string {
   if (process.platform === 'win32') {
     const base = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
-    return path.join(base, 'hfut-ai-gateway');
+    return path.join(base, APP_NAME);
   }
   if (process.platform === 'darwin') {
-    return path.join(os.homedir(), 'Library', 'Application Support', 'hfut-ai-gateway');
+    return path.join(os.homedir(), 'Library', 'Application Support', APP_NAME);
   }
-  return path.join(os.homedir(), '.local', 'share', 'hfut-ai-gateway');
+  return path.join(os.homedir(), '.local', 'share', APP_NAME);
 }
 
 function ensureDir(dir: string): void {

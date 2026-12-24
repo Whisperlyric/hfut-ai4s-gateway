@@ -1,10 +1,10 @@
 {
-  "name": "hfut-ai-gateway",
-  "version": "0.1.0",
+  "name": "hfut-ai4s-gateway",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",
-  "description": "Private local OpenAI-compatible gateway for the HFUT AI platform via direct access or WebVPN.",
+  "description": "Private local OpenAI-compatible gateway for the HFUT AI4S platform via WebVPN.",
   "engines": {
     "node": ">=24.0.0"
   },
