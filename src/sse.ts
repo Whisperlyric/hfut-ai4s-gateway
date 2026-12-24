@@ -120,6 +120,14 @@ export function buildSseEvents(data: any, includeUsage = true): Buffer[] {
   return events;
 }
 
+/** The first event of a stream: announces the role and carries no content. */
+export function openingChunk(model: unknown): Buffer {
+  return line({
+    ...chunkBase({ model: typeof model === 'string' ? model : undefined }),
+    choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }],
+  });
+}
+
 export function errorEvent(message: string, code = 'gateway_error'): Buffer {
   return line({ error: { message, type: code } });
 }
