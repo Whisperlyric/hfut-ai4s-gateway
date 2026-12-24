@@ -282,8 +282,14 @@ async function cmdStatus(io: CliIo): Promise<number> {
     return 1;
   }
   const config = io.config;
-  const started = health.startedAt ? `，启动于 ${formatTime(health.startedAt)}` : '';
-  io.print(`网关      ${health.name ?? '改名前的旧版'} ${health.version ?? ''}，PID ${health.pid ?? '?'}${started}`);
+  const identity = [health.name ?? '改名前的旧版', health.version].filter(Boolean).join(' ');
+  const detail = [
+    health.pid ? `PID ${health.pid}` : null,
+    health.startedAt ? `启动于 ${formatTime(health.startedAt)}` : null,
+  ]
+    .filter(Boolean)
+    .join('，');
+  io.print(`网关      ${identity}${detail ? `（${detail}）` : ''}`);
   io.print(`地址      http://${config.host}:${config.port}/v1`);
   io.print(`数据目录  ${config.dataDir}`);
   io.print(`日志      ${config.logFile}`);
@@ -313,7 +319,7 @@ async function cmdStatus(io: CliIo): Promise<number> {
     }
   }
   if (health.lastError) io.print(`最近错误  ${health.lastError}`);
-  if (isLegacy(health)) io.print(legacyNotice(io, '再执行 ' + COMMAND + ' start'));
+  if (isLegacy(health)) io.print(legacyNotice(io, '再执行 ' + COMMAND + ' start', false));
   return 0;
 }
 
@@ -412,8 +418,9 @@ async function cmdAutostart(io: CliIo, action: string): Promise<number> {
   return 0;
 }
 
-function legacyNotice(io: CliIo, next: string): string {
-  return `端口 ${io.config.port} 上运行的是改名前的旧版网关，不支持这条命令。请先在它的窗口里按 Ctrl+C 停止，${next}。`;
+function legacyNotice(io: CliIo, next: string, commandUnsupported = true): string {
+  const ability = commandUnsupported ? '，不支持这条命令' : '';
+  return `端口 ${io.config.port} 上运行的是改名前的旧版网关${ability}。请先在它的窗口里按 Ctrl+C 停止，${next}。`;
 }
 
 /** Runs one command; the return value is the process exit code. Reads configuration, never writes it. */

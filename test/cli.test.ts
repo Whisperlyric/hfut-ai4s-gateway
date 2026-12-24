@@ -78,7 +78,7 @@ test('status describes a running gateway and stop ends it', async () => {
 
     const status = collector();
     assert.equal(await main(['status'], { ...status, config }), 0, text(status));
-    assert.match(text(status), /网关\s+hfut-ai4s-gateway \d+\.\d+\.\d+，PID \d+，启动于 /);
+    assert.match(text(status), /网关\s+hfut-ai4s-gateway \d+\.\d+\.\d+（PID \d+，启动于 \d{4}\/\d+\/\d+ \d+:\d+:\d+）/);
     assert.match(text(status), new RegExp(`地址\\s+${base}/v1`));
     assert.match(text(status), /WebVPN\s+ticket 有效（保存于 /);
     assert.match(text(status), /队列\s+0\/1 个请求进行中，0 个排队/);
@@ -129,9 +129,9 @@ test('commands explain a gateway from before the rename instead of acting on it'
 
     const status = collector();
     assert.equal(await main(['status'], { ...status, config }), 0);
-    assert.match(text(status), /改名前的旧版/);
+    assert.match(text(status), /^网关\s+改名前的旧版$/m, 'no PID or version to show for the old version');
     assert.match(text(status), /ticket 已保存/);
-    assert.match(text(status), /Ctrl\+C/);
+    assert.match(text(status), /改名前的旧版网关。请先在它的窗口里按 Ctrl\+C/);
   } finally {
     await closeServer(legacy);
     removeDir(dir);
