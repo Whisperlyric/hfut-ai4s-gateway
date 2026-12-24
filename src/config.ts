@@ -18,11 +18,15 @@ export interface GatewayConfig {
   browserExecutable: string | undefined;
   cdpPort: number;
   loginTimeoutMs: number;
+  loginCooldownMs: number;
+  ticketCacheMs: number;
+  ticketProbeTimeoutMs: number;
   maxConcurrency: number;
   max429Retries: number;
   max503Retries: number;
   retryBaseDelayMs: number;
   maxRetryDelayMs: number;
+  connectTimeoutMs: number;
   adminToken: string;
   adminTokenFile: string;
   stateFile: string;
@@ -132,13 +136,19 @@ export function loadConfig(overrides: Partial<GatewayConfig> = {}): GatewayConfi
       env('HFUT_AI_BROWSER_PROFILE') ??
       path.join(dataDir, 'browser-profile'),
     browserExecutable: overrides.browserExecutable ?? env('HFUT_AI_BROWSER'),
-    cdpPort: overrides.cdpPort ?? parseIntEnv('HFUT_AI_CDP_PORT', 9222),
+    cdpPort: overrides.cdpPort ?? parseIntEnv('HFUT_AI_CDP_PORT', 0),
     loginTimeoutMs: overrides.loginTimeoutMs ?? parseIntEnv('HFUT_AI_LOGIN_TIMEOUT_MS', 180000),
+    loginCooldownMs:
+      overrides.loginCooldownMs ?? parseIntEnv('HFUT_AI_LOGIN_COOLDOWN_MS', 30000),
+    ticketCacheMs: overrides.ticketCacheMs ?? 60000,
+    ticketProbeTimeoutMs: overrides.ticketProbeTimeoutMs ?? 10000,
     maxConcurrency,
     max429Retries: overrides.max429Retries ?? parseIntEnv('HFUT_AI_429_RETRIES', 3),
     max503Retries: overrides.max503Retries ?? parseIntEnv('HFUT_AI_503_RETRIES', 2),
     retryBaseDelayMs: overrides.retryBaseDelayMs ?? parseIntEnv('HFUT_AI_RETRY_BASE_MS', 1000),
     maxRetryDelayMs: overrides.maxRetryDelayMs ?? parseIntEnv('HFUT_AI_RETRY_MAX_MS', 10000),
+    connectTimeoutMs:
+      overrides.connectTimeoutMs ?? parseIntEnv('HFUT_AI_CONNECT_TIMEOUT_MS', 15000),
     adminToken,
     adminTokenFile,
     stateFile,
