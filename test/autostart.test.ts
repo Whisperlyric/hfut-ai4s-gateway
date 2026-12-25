@@ -31,6 +31,16 @@ const config = (dir: string) => resolveConfig({ dataDir: path.join(dir, 'data'),
 const LABEL = 'io.github.whisperlyric.hfut-ai4s-gateway';
 const UNIT = 'hfut-ai4s-gateway.service';
 
+/** Keeps XDG_CONFIG_HOME inside the temporary home so a test never writes into the runner's config. */
+function isolateXdgConfigHome(home: string): () => void {
+  const saved = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = path.join(home, '.config');
+  return () => {
+    if (saved === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = saved;
+  };
+}
+
 test('autostart on macOS writes a LaunchAgent and loads it', async () => {
   const home = tempDir();
   const system = fakeSystem();
@@ -72,6 +82,7 @@ test('autostart on macOS writes a LaunchAgent and loads it', async () => {
 
 test('autostart on Linux writes a systemd user unit and enables it', async () => {
   const home = tempDir();
+  const restoreXdg = isolateXdgConfigHome(home);
   const system = fakeSystem();
   const io = { platform: 'linux' as NodeJS.Platform, homeDir: home, run: system.run, config: config(home) };
   const file = path.join(home, '.config', 'systemd', 'user', UNIT);
@@ -91,12 +102,14 @@ test('autostart on Linux writes a systemd user unit and enables it', async () =>
     assert.equal(fs.existsSync(file), false);
     assert.deepEqual(system.calls, [`systemctl --user disable --now ${UNIT}`, 'systemctl --user daemon-reload']);
   } finally {
+    restoreXdg();
     removeDir(home);
   }
 });
 
 test('autostart leaves nothing behind when the system will not load the entry', async () => {
   const home = tempDir();
+  const restoreXdg = isolateXdgConfigHome(home);
   try {
     const refusing = fakeSystem({ 'systemctl --user enable --now hfut-ai4s-gateway.service': { status: 1, stdout: '', stderr: 'Failed to enable' } });
     const out = collector();
@@ -130,17 +143,24 @@ test('autostart leaves nothing behind when the system will not load the entry', 
     assert.match(text(elsewhere), /登录自启目前支持 Windows、macOS 和 Linux。/);
     assert.deepEqual(missing.calls, [], 'nothing is run for a platform that has no entry');
   } finally {
+    restoreXdg();
     removeDir(home);
   }
 });
 
 test('the entries escape what they write and name the package', () => {
-  assert.match(launchAgentPlist('/Applications/A&B/node', '/opt/x/y', '/root<home>', '/log>file'), /A&amp;B\/node/);
-  assert.match(launchAgentPlist('/n', '/e', '/root<home>', '/l'), /\/root&lt;home&gt;/);
-  assert.match(launchAgentPlist('/n', '/e', '/r', '/log>file'), /\/log&gt;file/);
-  assert.equal(
-    autostartFile('/home/u', 'linux', ''),
-    path.join('/home/u', '.config', 'systemd', 'user', 'hfut-ai4s-gateway.service'),
-  );
-  assert.match(systemdUnit('/n', '/e', '/r'), /Description=HFUT AI4S local gateway/);
+  const savedXdg = process.env.XDG_CONFIG_HOME;
+  delete process.env.XDG_CONFIG_HOME;
+  try {
+    assert.match(launchAgentPlist('/Applications/A&B/node', '/opt/x/y', '/root<home>', '/log>file'), /A&amp;B\/node/);
+    assert.match(launchAgentPlist('/n', '/e', '/root<home>', '/l'), /\/root&lt;home&gt;/);
+    assert.match(launchAgentPlist('/n', '/e', '/r', '/log>file'), /\/log&gt;file/);
+    assert.equal(
+      autostartFile('/home/u', 'linux', ''),
+      path.join('/home/u', '.config', 'systemd', 'user', 'hfut-ai4s-gateway.service'),
+    );
+    assert.match(systemdUnit('/n', '/e', '/r'), /Description=HFUT AI4S local gateway/);
+  } finally {
+    if (savedXdg !== undefined) process.env.XDG_CONFIG_HOME = savedXdg;
+  }
 });
