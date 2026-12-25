@@ -1,6 +1,6 @@
 {
-  "displayName": "HFUT AI (local gateway)",
-  "name": "HFUT AI (local gateway)",
+  "displayName": "HFUT-AI4S-gateway",
+  "name": "HFUT-AI4S-gateway",
   "apiKeyEnv": "HFUT_API_KEY",
   "api": "openai-completions",
   "baseURL": "http://127.0.0.1:8787/v1",

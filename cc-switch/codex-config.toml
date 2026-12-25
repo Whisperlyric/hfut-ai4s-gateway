@@ -1,8 +1,0 @@
-model_provider = "hfut-local"
-model = "DeepSeek-V4.1-Flash"
-
-[model_providers.hfut-local]
-name = "HFUT AI (local gateway)"
-base_url = "http://127.0.0.1:8787/v1"
-env_key = "HFUT_API_KEY"
-wire_api = "chat"
