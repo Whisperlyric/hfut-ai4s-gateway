@@ -72,6 +72,19 @@ Cherry Studio、ChatBox、NextChat 等：
 
 VS Code 插件（Cline、Roo Code、Continue）：API Provider 选 `OpenAI Compatible`，Base URL 同上。
 
+## 局域网设备
+
+默认只有本机能访问。让同一局域网里的手机、平板使用，需要先按[配置](configuration.md)开启局域网监听并设置 `HFUT_AI_CLIENT_KEY`，然后在设备上填：
+
+```
+Base URL   http://<运行网关的电脑的局域网 IP>:8787/v1
+API Key    平台 API Key
+```
+
+* 能自定义请求头的客户端，把网关 key 放在 `x-gateway-key`，平台 Key 正常放在 `Authorization`。
+* 只有单个 key 栏位的客户端，把 `HFUT_AI_CLIENT_KEY` 设成平台 API Key 并把这个 Key 填进客户端；网关不保存这个 Key，只校验后原样转发。
+* `/admin/*` 只在本机可用；状态页 `http://<局域网 IP>:8787/` 会要求输入网关 key。
+
 ## Claude 与 Gemini
 
 2026 年 12 月对校方平台接口清单的核实结果：

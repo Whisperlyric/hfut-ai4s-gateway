@@ -129,8 +129,14 @@ test('the configuration doc lists what the code reads and serves', () => {
     'the doc and the code name the same HFUT_AI_* variables',
   );
   assert.deepEqual(
-    found(config, /\/(?:admin\/\w+|health)\b/g),
-    found(source, /\/(?:admin\/\w+|health)\b/g),
+    found(config, /\/(?:admin\/\w+|panel\/\w+|health)\b/g),
+    found(source, /\/(?:admin\/\w+|panel\/\w+|health)\b/g),
     'the doc and the code name the same endpoints',
   );
+});
+
+test('the built-in model list is the one the docs and examples name', () => {
+  const source = read(path.join('src', 'models-cache.ts'));
+  const builtIn = [...source.matchAll(/'((?:Qwen|DeepSeek|GLM)[\w.\-]*)'/g)].map((match) => match[1]);
+  assert.deepEqual(builtIn, MODELS, 'a model the platform no longer offers is changed here and in the docs together');
 });

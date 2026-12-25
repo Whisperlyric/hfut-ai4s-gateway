@@ -30,7 +30,9 @@ API Key    在校内 AI 平台「API 密钥」页面创建的 Key
 > 登录由你在浏览器里完成，网关只管理 WebVPN ticket。ticket 有效期内重新登录无需人工；在服务端失效后需要再登录一次。
 
 > [!IMPORTANT]
-> 网关只监听 `127.0.0.1`，面向单用户。
+> 默认只监听 `127.0.0.1`，面向单用户。需要手机等局域网设备访问时，见[配置](docs/configuration.md)里的「局域网访问」。
+
+浏览器打开 `http://127.0.0.1:8787/` 或执行 `hfut-ai4s panel` 可以查看状态页。
 
 ### DSH
 
@@ -48,12 +50,13 @@ Cherry Studio、ChatBox、Cline、Roo Code、Continue 等选择 OpenAI 兼容接
 
 ```
 hfut-ai4s start             后台启动网关；ticket 缺失或过期时打开浏览器登录
-hfut-ai4s status            版本、PID、ticket 是否有效、队列、最近错误
+hfut-ai4s status            版本、PID、ticket 是否有效、队列、请求统计、最近错误
+hfut-ai4s panel             在浏览器里打开状态页
 hfut-ai4s stop              停止后台网关
 hfut-ai4s restart           重启
 hfut-ai4s login             打开浏览器重新登录 WebVPN
 hfut-ai4s login --fresh     清空登录浏览器的 profile 后重新登录
-hfut-ai4s autostart on      登录 Windows 后自动在后台启动
+hfut-ai4s autostart on      登录系统后自动在后台启动（Windows、macOS、Linux）
 hfut-ai4s autostart off     取消登录自启
 hfut-ai4s menu              按键菜单，start.cmd 用的就是它
 ```
@@ -78,6 +81,8 @@ curl http://127.0.0.1:8787/v1/chat/completions -H "Authorization: Bearer $HFUT_A
 curl http://127.0.0.1:8787/v1/models -H "Authorization: Bearer $HFUT_API_KEY"
 ```
 
+平台不可达或还没登录时，模型列表会退回上一次成功的列表或内置的四款模型，响应头 `X-Gateway-Cached: models` 标明这不是实时列表。
+
 健康检查只读本地状态：
 
 ```shell
@@ -90,7 +95,7 @@ Windows PowerShell 里请用 `curl.exe`，并先把 Key 放进 `$env:HFUT_API_KE
 
 - [客户端接入](docs/clients.md)
 - [CC Switch 接入](cc-switch/README.md)
-- [配置：工作方式、数据目录、环境变量与管理接口](docs/configuration.md)
+- [配置：工作方式、局域网访问、环境变量与管理接口](docs/configuration.md)
 - [从源码构建](docs/development.md)
 - [参与贡献](CONTRIBUTING.md)
 

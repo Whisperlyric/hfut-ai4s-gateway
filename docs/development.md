@@ -55,7 +55,10 @@ npm run build
 ├── src/                         # TypeScript 源码，Node.js 24 直接运行
 │   ├── index.ts                 # 服务进程入口：先占端口，再初始化数据目录
 │   ├── cli.ts                   # 命令行、按键菜单、后台启动与登录自启
-│   ├── gateway.ts               # HTTP 服务：路由、并发名额、管理接口
+│   ├── gateway.ts               # HTTP 服务：路由、局域网访问规则、状态页、统计
+│   ├── panel.ts                 # 状态页 HTML
+│   ├── stats.ts                 # /v1 请求统计
+│   ├── models-cache.ts          # /v1/models 缓存与内置模型
 │   ├── proxy.ts                 # 经 WebVPN 转发，保持 ticket 可用，重试 429/503
 │   ├── login.ts                 # 登录的 single-flight 与冷却
 │   ├── browser-login.ts         # 打开登录浏览器，等到 ticket 可用
@@ -63,12 +66,13 @@ npm run build
 │   ├── webvpn.ts                # WebVPN 地址映射、请求头、ticket 探测
 │   ├── stream-bridge.ts         # 流式请求：非流式上游 → SSE
 │   ├── sse.ts                   # 把完整回复切成 SSE 事件
-│   ├── upstream.ts              # 上游请求：连接超时与空闲超时
+│   ├── upstream.ts              # 上游请求：连接/空闲超时、DoH 回退
+│   ├── resolve.ts               # FakeIP 识别与 DoH 解析
 │   ├── queue.ts                 # 并发名额
 │   ├── cookie-store.ts          # ticket 文件
 │   ├── file-log.ts              # 滚动日志
 │   ├── config.ts                # 环境变量与数据目录
-│   └── errors.ts, util.ts       # 错误类型与工具函数
+│   └── errors.ts, util.ts       # 错误类型、工具函数与地址判断
 ├── scripts/start-hidden.ps1     # 登录自启用的无窗口启动脚本
 ├── docs/                        # 客户端接入、配置与本文档
 ├── cc-switch/                   # CC Switch 接入说明与 DSH 示例

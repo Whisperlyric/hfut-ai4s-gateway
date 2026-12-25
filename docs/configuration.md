@@ -11,6 +11,8 @@
 * **流式回复在生成结束后到达**：上游按非流式请求，回复连同思考过程一次性到达；等待期间每 2 秒发一条 keepalive。推理并发默认为 1。
 * **排队与重试**：429 优先按 `Retry-After` 等待，其余情况指数退避；客户端断开时立即取消上游请求，释放并发名额。
 * **超时**：上游连接超时 15 秒，空闲超时 15 分钟。
+* **模型列表不等待登录**：`GET /v1/models` 不会触发登录；拿不到平台的列表时返回上一次成功的列表或内置的四款模型，并用响应头 `X-Gateway-Cached: models` 标明。
+* **FakeIP DNS 回退**：系统 DNS 只返回 `198.18.0.0/15` 或 `28.0.0.0/8` 这类代理假地址时，网关改用 DoH 解析上游域名；其余情况继续用系统 DNS。
 
 > [!NOTE]
 > 普通 `hfut-ai4s login` 可能半秒就返回：登录浏览器的独立 profile 保留着 WebVPN 会话，ticket 仍有效时重新登录是静默的。要强制走一遍完整登录，用 `hfut-ai4s login --fresh`。
@@ -25,17 +27,50 @@
 | `admin-token.txt` | 管理接口的 token |
 | `browser-profile/` | 登录浏览器的独立 profile，保留 WebVPN 会话 |
 | `gateway.log` | 运行日志：只有请求路径、状态和耗时 |
+| `models-cache.json` | 上一次成功获取的 `/v1/models` 列表 |
 
 整个目录就是你的登录态，请留在本机。改名前的数据目录 `hfut-ai-gateway` 会在新版本第一次成功启动时整体迁移过来。
 
+## 局域网访问
+
+默认只监听 `127.0.0.1`，只有本机能用。手机等局域网设备需要网关监听局域网地址：
+
+```powershell
+$env:HFUT_AI_HOST = '0.0.0.0'
+$env:HFUT_AI_CLIENT_KEY = '<至少 16 个字符的网关 key>'
+hfut-ai4s restart
+```
+
+* 监听非回环地址时 `HFUT_AI_CLIENT_KEY` 必填，少于 16 个字符网关会拒绝启动。
+* 局域网设备的 `/v1/*` 和 `/panel/status` 必须带网关 key；`/admin/*` 永远只在本机可用，带管理 token 也会得到 403。
+* key 可以放在 `x-gateway-key` 请求头，与平台 API Key 分开；只有单个 key 栏位的客户端也可以把它放在 `Authorization: Bearer` 里，但 Bearer 会原样转发给平台，因此这时要把网关 key 设成与平台 API Key 相同。
+* 本机（回环地址，或本机自己的网卡地址）访问仍然免 key，并保留 Host 必须指向本机的检查。
+* 启动时会打印本机和局域网设备使用的 Base URL。手机客户端填 `http://<电脑的局域网 IP>:8787/v1`。状态页在 `http://<电脑的局域网 IP>:8787/`，首次会要求输入网关 key，只保存在当前标签页。
+
 ## 登录自启
 
-`hfut-ai4s autostart on` 在「启动」文件夹里放一个快捷方式，以当前用户身份在登录 Windows 后静默启动网关，无需管理员权限。
+`hfut-ai4s autostart on` 让网关在登录系统后静默启动，无需管理员权限：
+
+| 平台 | 位置 | 说明 |
+| :--- | :--- | :--- |
+| Windows | 「启动」文件夹里的快捷方式 | 通过 `scripts/start-hidden.ps1` 无窗口启动 |
+| macOS | `~/Library/LaunchAgents/io.github.whisperlyric.hfut-ai4s-gateway.plist` | 用 `launchctl bootstrap` 载入当前用户 |
+| Linux | `~/.config/systemd/user/hfut-ai4s-gateway.service`（或 `$XDG_CONFIG_HOME` 下） | 用 `systemctl --user enable --now` 启用 |
+
+`hfut-ai4s autostart status` 查看状态，`autostart off` 取消。
 
 > [!IMPORTANT]
-> 请保持这种方式。Windows 服务运行在独立的会话里，登录浏览器的窗口用户看不到。
+> 自启使用当前用户的登录会话。Windows 服务运行在独立的会话里，登录浏览器的窗口用户看不到。
 
-自启只负责启动网关；ticket 过期时由第一个请求触发登录。仅支持 Windows。
+自启只负责启动网关；ticket 过期时由第一个请求触发登录。
+
+## 状态页与请求统计
+
+在浏览器打开 `http://127.0.0.1:8787/`，或执行 `hfut-ai4s panel`，可以看到 WebVPN ticket 状态、并发队列、最近错误和请求统计。页面每 5 秒刷新。
+
+* 状态页的数据来自 `GET /panel/status`；加 `?validate=1` 会顺带校验 ticket，校验结果缓存 30 秒，页面轮询不会反复探测 WebVPN。
+* 请求统计只针对 `/v1/*`：总数、成功、客户端错误、失败、客户端取消、上游 429/重试/续期次数，以及最近 50 条请求（方法、路径、状态、耗时）。不保存请求头、请求体和查询字符串。
+* `hfut-ai4s status` 和 `/admin/status` 返回同样的计数；`status` 还会列出最近 5 条请求。
 
 ## 上游地址
 
@@ -77,12 +112,13 @@ https://webvpn.hfut.edu.cn/http/77726476706e69737468656265737421a1a013d274612602
 
 ## 管理接口
 
-日常用 `hfut-ai4s status` 和 `hfut-ai4s login` 即可。下面的接口留给脚本，除 `/health` 外都需要请求头 `x-admin-token: <数据目录 admin-token.txt 的内容>`。
+日常用 `hfut-ai4s status`、`hfut-ai4s login` 和 `hfut-ai4s panel` 即可。下面的接口留给脚本：`/health` 和 `/panel/status` 不需要管理 token（局域网设备访问 `/panel/status` 需要网关 key）；`/admin/*` 需要请求头 `x-admin-token: <数据目录 admin-token.txt 的内容>`，且只在本机可用，局域网设备访问会得到 403。`/health` 对局域网设备只返回 `ok`、名称和版本。
 
 | 方法 | 路径 | 作用 |
 | :--- | :--- | :--- |
 | GET | `/health` | 健康状态与版本，只读本地状态 |
-| GET | `/admin/status` | ticket 是否存在、队列、登录状态与冷却剩余时间、最近错误 |
+| GET | `/panel/status` | 状态页数据；本机免 key，局域网设备需网关 key；`?validate=1` 校验 ticket |
+| GET | `/admin/status` | ticket 是否存在、队列、登录状态与冷却剩余时间、最近错误与请求统计 |
 | GET | `/admin/status?validate=1` | 同上，并额外校验当前 ticket 是否仍被 WebVPN 接受，结果在 `ticketValid` |
 | POST | `/admin/invalidate` | 清除 ticket；body 为 `{"login":true}` 时同时打开浏览器登录 |
 | POST | `/admin/login` | 立即打开浏览器完成 WebVPN 登录并等待 ticket，跳过冷却；body 为 `{"fresh":true}` 时先清空登录浏览器的 profile |
@@ -111,4 +147,6 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8787/admin/cookie' -Method Post `
 * `/v1/chat/completions` 是主要支持接口；`/v1/responses` 只做缓冲式透传，平台对其流事件支持并不完整
 * 协议支持以 OpenAI Chat Completions 为主；Anthropic Messages 只透传，Gemini 原生协议暂无接入方式
 * 登录需要有人在浏览器里完成统一认证；本网关没有保存密码或识别验证码的无人值守续期
+* `/v1/models` 的缓存兜底可能已过期，或是内置的四款模型；平台恢复后应重新获取实时列表，响应头 `X-Gateway-Cached` 可用来区分
+* 状态页不显示 ticket 的过期时间：ticket 是会话 cookie，没有可读的过期时间，只显示上次校验的结果和时间
 * 学校调整 WebVPN 地址、ticket 名称或登录页时，需要相应调整配置或代码
