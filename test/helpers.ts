@@ -162,6 +162,8 @@ export async function startGateway(options: {
   onShutdown?: () => void;
   /** Where requests appear to come from; a test uses it to speak for a device on the network. */
   peerOf?: (request: http.IncomingMessage) => string;
+  /** The addresses this machine answers on; a test uses it to simulate a network change. */
+  ownOf?: () => Set<string>;
   overrides?: Record<string, unknown>;
 }): Promise<{ gateway: HfutGateway; base: string }> {
   const config = loadConfig({
@@ -185,6 +187,7 @@ export async function startGateway(options: {
     ...(options.login ? { login: options.login } : {}),
     ...(options.onShutdown ? { onShutdown: options.onShutdown } : {}),
     ...(options.peerOf ? { peerOf: options.peerOf } : {}),
+    ...(options.ownOf ? { ownAddresses: options.ownOf } : {}),
   });
   const address = await gateway.start();
   return { gateway, base: `http://127.0.0.1:${address.port}` };

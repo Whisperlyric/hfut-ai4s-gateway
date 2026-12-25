@@ -481,6 +481,37 @@ test('this machine stays keyless over its own LAN address, and still has to name
   }
 });
 
+test('a network change is noticed without restarting the gateway', async () => {
+  const dir = tempDir();
+  const upstream = await startMockWebvpn();
+  let gw: Started | null = null;
+  const own = new Set<string>();
+  try {
+    upstream.validTickets.add(`${COOKIE_NAME}=t1`);
+    gw = await startGateway({
+      dir,
+      upstreamPort: upstream.port,
+      peerOf: () => '192.0.2.44',
+      ownOf: () => new Set(own),
+      overrides: { clientKey: LAN_KEY },
+    });
+    setTicket(gw.gateway, 't1');
+    const port = new URL(gw.base).port;
+    const host = `192.0.2.44:${port}`;
+    const before = await rawRequest(new URL(gw.base), { path: '/v1/models', headers: { Host: host } });
+    assert.equal(before.status, 401, 'the new address is still remote');
+
+    own.add('192.0.2.44');
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    const after = await rawRequest(new URL(gw.base), { path: '/v1/models', headers: { Host: host } });
+    assert.equal(after.status, 200, 'the refreshed address belongs to this machine');
+  } finally {
+    if (gw) await gw.gateway.stop();
+    await upstream.close();
+    removeDir(dir);
+  }
+});
+
 test('requests are counted, the latest are listed, and rate limits show', async () => {
   const dir = tempDir();
   let limited = false;

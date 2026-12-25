@@ -23,12 +23,16 @@ export type { LoginDriver } from './login.ts';
 
 /** How long the status page's answer about the ticket stands before the WebVPN is asked again. */
 const PANEL_VALIDATION_INTERVAL_MS = 30_000;
+/** Addresses can change on a Wi-Fi reconnect or DHCP lease; refresh them at most this often. */
+const OWN_ADDRESS_TTL_MS = 1_000;
 
 export interface GatewayDeps {
   login?: LoginDriver;
   onShutdown?: () => void;
   /** The address a request came from; tests speak for devices on the network through it. */
   peerOf?: (request: IncomingMessage) => string;
+  /** The addresses this machine answers on; tests use it to simulate a network change. */
+  ownAddresses?: () => Set<string>;
 }
 
 /** Request counters plus what the proxy counted on the way to the platform. */
@@ -47,7 +51,9 @@ export class HfutGateway {
   private fileLog: FileLog | null = null;
   private readonly onShutdown: (() => void) | null;
   private readonly peerOf: (request: IncomingMessage) => string;
-  private readonly own: Set<string>;
+  private readonly ownAddressesOf: () => Set<string>;
+  private own: Set<string>;
+  private ownAt = 0;
   private ticketChecked: { at: number; valid: boolean | null } | null = null;
   private readonly startedAt = new Date();
 
@@ -57,7 +63,9 @@ export class HfutGateway {
     this.modelsCache = new ModelsCache(path.join(config.dataDir, 'models-cache.json'));
     this.onShutdown = deps.onShutdown ?? null;
     this.peerOf = deps.peerOf ?? ((request) => request.socket.remoteAddress ?? '');
-    this.own = ownAddresses();
+    this.ownAddressesOf = deps.ownAddresses ?? ownAddresses;
+    this.own = this.ownAddressesOf();
+    this.ownAt = Date.now();
     const driver = deps.login ?? new BrowserLogin(config, this.cookieStore, (message) => this.log(message));
     this.login = new LoginCoordinator(driver, {
       cooldownMs: config.loginCooldownMs,
@@ -144,10 +152,19 @@ export class HfutGateway {
     return controller.signal;
   }
 
+  /** Whether an address belongs to this machine, refreshing the interface list when it may have changed. */
+  private isOwnAddress(address: string): boolean {
+    if (Date.now() - this.ownAt >= OWN_ADDRESS_TTL_MS) {
+      this.own = this.ownAddressesOf();
+      this.ownAt = Date.now();
+    }
+    return this.own.has(address);
+  }
+
   /** Whether the request came from this machine: over loopback, or from a program that used one of its own addresses. */
   private isLocal(request: IncomingMessage): boolean {
     const peer = this.peerOf(request).split('%')[0].toLowerCase();
-    return isLoopbackAddress(peer) || this.own.has(peer);
+    return isLoopbackAddress(peer) || this.isOwnAddress(peer);
   }
 
   private requireLocalHost(request: IncomingMessage): void {
@@ -163,7 +180,7 @@ export class HfutGateway {
     // Only a request from this machine may name it. A device on the network reaches the
     // gateway by its LAN address instead, and a web page that names something else is
     // trying to pass for this machine.
-    if (!isLoopbackAddress(bare) && !this.own.has(bare)) {
+    if (!isLoopbackAddress(bare) && !this.isOwnAddress(bare)) {
       throw new GatewayHttpError(403, 'Gateway only accepts requests that name this machine', 'forbidden_host');
     }
   }
