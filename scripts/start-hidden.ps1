@@ -3,7 +3,8 @@
 # PowerShell reads scripts without a BOM in the system code page.
 param(
   [Parameter(Mandatory = $true)][string]$Root,
+  [Parameter(Mandatory = $true)][string]$Entry,
   [Parameter(Mandatory = $true)][string]$Node
 )
 $ErrorActionPreference = 'Stop'
-Start-Process -FilePath $Node -ArgumentList ('"' + (Join-Path $Root 'src\index.ts') + '"') -WorkingDirectory $Root -WindowStyle Hidden
+Start-Process -FilePath $Node -ArgumentList ('"' + $Entry + '"') -WorkingDirectory $Root -WindowStyle Hidden

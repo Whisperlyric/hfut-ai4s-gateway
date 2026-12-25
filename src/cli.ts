@@ -173,6 +173,13 @@ function portBusy(host: string, port: number): Promise<boolean> {
   });
 }
 
+/** `src/index.ts` in a source checkout, `dist/index.js` in an installed package. */
+export function serverEntry(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const fromSources = path.join(here, 'index.ts');
+  return fs.existsSync(fromSources) ? fromSources : path.join(here, 'index.js');
+}
+
 /** Starts the server as a process of its own: no console window, and it outlives the closing terminal. */
 function launchDetached(entry: string): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -240,7 +247,7 @@ async function cmdStart(io: CliIo, options: { hint?: boolean } = {}): Promise<nu
     }
     io.print('正在后台启动网关…');
     try {
-      await (io.launch ?? launchDetached)(path.join(ROOT, 'src', 'index.ts'));
+      await (io.launch ?? launchDetached)(serverEntry());
     } catch (error) {
       io.print(`无法启动：${errorText(error)}`);
       return 1;
@@ -364,7 +371,7 @@ const CREATE_SHORTCUT = `$ErrorActionPreference = 'Stop'
 $shell = New-Object -ComObject WScript.Shell
 $shortcut = $shell.CreateShortcut($env:HFUT_AI4S_LINK)
 $shortcut.TargetPath = Join-Path $env:WINDIR 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'
-$shortcut.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $env:HFUT_AI4S_SCRIPT + '" -Root "' + $env:HFUT_AI4S_ROOT + '" -Node "' + $env:HFUT_AI4S_NODE + '"'
+$shortcut.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $env:HFUT_AI4S_SCRIPT + '" -Root "' + $env:HFUT_AI4S_ROOT + '" -Entry "' + $env:HFUT_AI4S_ENTRY + '" -Node "' + $env:HFUT_AI4S_NODE + '"'
 $shortcut.WorkingDirectory = $env:HFUT_AI4S_ROOT
 $shortcut.WindowStyle = 7
 $shortcut.Description = 'HFUT AI4S local gateway'
@@ -378,6 +385,7 @@ function writeStartupShortcut(link: string): void {
       HFUT_AI4S_LINK: link,
       HFUT_AI4S_SCRIPT: path.join(ROOT, 'scripts', 'start-hidden.ps1'),
       HFUT_AI4S_ROOT: ROOT,
+      HFUT_AI4S_ENTRY: serverEntry(),
       HFUT_AI4S_NODE: process.execPath,
     },
     stdio: 'pipe',

@@ -13,5 +13,12 @@ process.stdout.on('error', (error) => {
   if (error.code !== 'EPIPE') throw error;
 });
 
-const { main } = await import('../src/cli.ts');
+// A source checkout runs its TypeScript directly: Node 24 strips types itself.
+// An installed package carries only the compiled JavaScript in dist/, because Node
+// refuses to strip types for files under node_modules.
+const { existsSync } = await import('node:fs');
+const { fileURLToPath } = await import('node:url');
+const fromSources = existsSync(fileURLToPath(new URL('../src/cli.ts', import.meta.url)));
+
+const { main } = fromSources ? await import('../src/cli.ts') : await import('../dist/cli.js');
 process.exitCode = await main(process.argv.slice(2));

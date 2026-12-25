@@ -1,4 +1,5 @@
 node_modules/
+dist/
 .npm-cache/
 .test-tmp-*/
 .test-live/
