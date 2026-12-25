@@ -112,7 +112,7 @@ https://webvpn.hfut.edu.cn/http/77726476706e69737468656265737421a1a013d274612602
 
 ## 管理接口
 
-日常用 `hfut-ai4s status`、`hfut-ai4s login` 和 `hfut-ai4s panel` 即可。下面的接口留给脚本：`/health` 和 `/panel/status` 不需要管理 token（局域网设备访问 `/panel/status` 需要网关 key）；`/admin/*` 需要请求头 `x-admin-token: <数据目录 admin-token.txt 的内容>`，且只在本机可用，局域网设备访问会得到 403。`/health` 对局域网设备只返回 `ok`、名称和版本。
+日常用 `hfut-ai4s status`、`hfut-ai4s login`、`hfut-ai4s logout` 和 `hfut-ai4s panel` 即可。下面的接口留给脚本：`/health` 和 `/panel/status` 不需要管理 token（局域网设备访问 `/panel/status` 需要网关 key）；`/admin/*` 需要请求头 `x-admin-token: <数据目录 admin-token.txt 的内容>`，且只在本机可用，局域网设备访问会得到 403。`/health` 对局域网设备只返回 `ok`、名称和版本。
 
 | 方法 | 路径 | 作用 |
 | :--- | :--- | :--- |
@@ -122,6 +122,7 @@ https://webvpn.hfut.edu.cn/http/77726476706e69737468656265737421a1a013d274612602
 | GET | `/admin/status?validate=1` | 同上，并额外校验当前 ticket 是否仍被 WebVPN 接受，结果在 `ticketValid` |
 | POST | `/admin/invalidate` | 清除 ticket；body 为 `{"login":true}` 时同时打开浏览器登录 |
 | POST | `/admin/login` | 立即打开浏览器完成 WebVPN 登录并等待 ticket，跳过冷却；body 为 `{"fresh":true}` 时先清空登录浏览器的 profile |
+| POST | `/admin/logout` | 清除 ticket 和登录浏览器的 profile，不重新登录；登录正在进行时返回 409 |
 | POST | `/admin/shutdown` | 停止网关进程，`hfut-ai4s stop` 用的就是它 |
 | POST | `/admin/cookie` | 手工写入 ticket，body 为 `{"cookie":"wengine_vpn_ticket...=..."}` |
 

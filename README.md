@@ -56,6 +56,7 @@ hfut-ai4s stop              停止后台网关
 hfut-ai4s restart           重启
 hfut-ai4s login             打开浏览器重新登录 WebVPN
 hfut-ai4s login --fresh     清空登录浏览器的 profile 后重新登录
+hfut-ai4s logout            清除 WebVPN ticket 和登录浏览器的 profile
 hfut-ai4s autostart on      登录系统后自动在后台启动（Windows、macOS、Linux）
 hfut-ai4s autostart off     取消登录自启
 hfut-ai4s menu              按键菜单，start.cmd 用的就是它

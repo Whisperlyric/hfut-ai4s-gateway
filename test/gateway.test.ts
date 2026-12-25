@@ -266,6 +266,33 @@ test('admin routes require a token and manage the ticket', async () => {
   }
 });
 
+test('the admin API logs out by clearing the ticket and the browser profile', async () => {
+  const dir = tempDir();
+  const upstream = await startMockWebvpn();
+  let gw: Started | null = null;
+  try {
+    upstream.validTickets.add(`${COOKIE_NAME}=t1`);
+    gw = await startGateway({ dir, upstreamPort: upstream.port });
+    setTicket(gw.gateway, 't1');
+    const profile = gw.gateway.config.browserProfileDir;
+    fs.mkdirSync(profile, { recursive: true });
+    fs.writeFileSync(path.join(profile, 'Cookies'), 'session');
+
+    assert.equal((await fetch(`${gw.base}/admin/logout`, { method: 'POST' })).status, 401);
+    const reply = await fetch(`${gw.base}/admin/logout`, { method: 'POST', headers: ADMIN });
+    assert.equal(reply.status, 200);
+    assert.equal((await reply.json()).cookie.hasCookie, false);
+    assert.equal(fs.existsSync(profile), false);
+    assert.equal(fs.existsSync(gw.gateway.config.cookieFile), false);
+    const health = await (await fetch(`${gw.base}/health`)).json();
+    assert.equal(health.cookie.hasCookie, false);
+  } finally {
+    if (gw) await gw.gateway.stop();
+    await upstream.close();
+    removeDir(dir);
+  }
+});
+
 test('health names the gateway and the admin API can stop it', async () => {
   const dir = tempDir();
   const upstream = await startMockWebvpn();

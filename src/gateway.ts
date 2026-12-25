@@ -442,6 +442,15 @@ export class HfutGateway {
       return;
     }
 
+    if (path === '/admin/logout' && method === 'POST') {
+      this.clearBrowserProfile();
+      this.proxy.forgetTicket();
+      this.cookieStore.clear();
+      this.log('Admin cleared the WebVPN ticket and login browser profile');
+      this.sendJson(response, 200, { ok: true, cookie: this.cookieStore.status() });
+      return;
+    }
+
     if (path === '/admin/shutdown' && method === 'POST') {
       this.sendJson(response, 200, { ok: true });
       this.log('Shutdown requested through the admin API');

@@ -29,6 +29,7 @@ const USAGE = `${pkg.name} ${pkg.version} — 合工大 AI4S 平台的本地 Ope
   panel        在浏览器里打开状态页
   login        打开浏览器重新登录 WebVPN
     --fresh    先清空登录浏览器的 profile（换账号、登录态异常时用）
+  logout       清除 WebVPN ticket 和登录浏览器 profile，不重新登录
   autostart    登录系统后自动在后台启动（不带参数时只显示状态）
     on | off | status
   help         这段说明
@@ -430,6 +431,38 @@ async function cmdLogin(io: CliIo, fresh: boolean): Promise<number> {
     return 1;
   }
   io.print('WebVPN 登录完成。');
+  return 0;
+}
+
+async function cmdLogout(io: CliIo): Promise<number> {
+  const health = await probe(io);
+  if (health) {
+    if (isLegacy(health)) {
+      io.print(legacyNotice(io, '再执行 ' + COMMAND + ' logout'));
+      return 1;
+    }
+    if (health.login.pending) {
+      io.print('登录正在进行中，请等浏览器完成后再退出。');
+      return 1;
+    }
+    const reply = await call(io, 'POST', '/admin/logout', { admin: true });
+    if (reply?.status !== 200) {
+      io.print(`退出失败：${replyText(reply)}`);
+      return 1;
+    }
+    io.print('已退出登录：WebVPN ticket 和登录浏览器 profile 已清除。');
+    io.print('网关仍在运行；下一个请求会重新登录。');
+    return 0;
+  }
+
+  try {
+    fs.rmSync(io.config.cookieFile, { force: true });
+    fs.rmSync(io.config.browserProfileDir, { recursive: true, force: true });
+  } catch (error) {
+    io.print(`退出失败：${errorText(error)}`);
+    return 1;
+  }
+  io.print('已退出登录：WebVPN ticket 和登录浏览器 profile 已清除。');
   return 0;
 }
 
@@ -837,6 +870,8 @@ export async function main(argv: string[], io: Partial<CliIo> = {}): Promise<num
       return cmdPanel(context);
     case 'login':
       return cmdLogin(context, flags.includes('--fresh'));
+    case 'logout':
+      return cmdLogout(context);
     case 'autostart':
       return cmdAutostart(context, args[0] ?? 'status');
     case 'help':

@@ -422,6 +422,43 @@ test('login --fresh clears the browser profile through the CLI', async () => {
   }
 });
 
+test('logout clears the ticket and browser profile, with or without a running gateway', async () => {
+  const dir = tempDir();
+  const upstream = await startMockWebvpn();
+  let gw: Started | null = null;
+  const seed = (config: GatewayConfig): void => {
+    fs.mkdirSync(path.dirname(config.cookieFile), { recursive: true });
+    fs.writeFileSync(config.cookieFile, `${COOKIE_NAME}=t0`);
+    fs.mkdirSync(config.browserProfileDir, { recursive: true });
+    fs.writeFileSync(path.join(config.browserProfileDir, 'Cookies'), 'session');
+  };
+  try {
+    const stopped = unusedConfig(dir);
+    seed(stopped);
+    const offline = collector();
+    assert.equal(await main(['logout'], { ...offline, config: stopped }), 0, text(offline));
+    assert.equal(fs.existsSync(stopped.cookieFile), false);
+    assert.equal(fs.existsSync(stopped.browserProfileDir), false);
+    assert.match(text(offline), /已退出登录/);
+    assert.doesNotMatch(text(offline), /网关仍在运行/);
+
+    gw = await startOnKnownPort(dir, upstream.port);
+    seed(gw.gateway.config);
+    const online = collector();
+    assert.equal(await main(['logout'], { ...online, config: gw.gateway.config }), 0, text(online));
+    assert.equal(fs.existsSync(gw.gateway.config.cookieFile), false);
+    assert.equal(fs.existsSync(gw.gateway.config.browserProfileDir), false);
+    assert.match(text(online), /已退出登录/);
+    assert.match(text(online), /网关仍在运行/);
+    const health = await (await fetch(`${gw.base}/health`)).json();
+    assert.equal(health.cookie.hasCookie, false);
+  } finally {
+    if (gw) await gw.gateway.stop();
+    await upstream.close();
+    removeDir(dir);
+  }
+});
+
 test('unknown commands and arguments are rejected with the usage text', async () => {
   const dir = tempDir();
   try {
