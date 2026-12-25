@@ -9,7 +9,9 @@ import { loadConfig, type GatewayConfig } from '../src/config.ts';
 import type { HfutGateway } from '../src/gateway.ts';
 import {
   COOKIE_NAME,
+  chatBody,
   closeServer,
+  completion,
   listen,
   loginStub,
   removeDir,
@@ -284,6 +286,12 @@ test('menu starts a stopped gateway, then acts on single key presses', async () 
       assert.ok(gw, 'the gateway was started');
       return gw.gateway;
     };
+    // The same for the whole started gateway: the outer scope sees `null` for a
+    // variable only a closure assigns to, so reading it here avoids that narrowing.
+    const started = (): Started => {
+      assert.ok(gw, 'the gateway was started');
+      return gw;
+    };
     const login = loginStub(() => setTicket(running(), 'new'));
     const port = await freePort();
     let launched = 0;
@@ -291,8 +299,9 @@ test('menu starts a stopped gateway, then acts on single key presses', async () 
       launched += 1;
       gw = await startGateway({ dir, upstreamPort: upstream.port, login, overrides: { port } });
     };
-    const keys = ['x', 's', 'q', 't'];
+    const keys = ['x', 's', 'p', 'q', 't'];
     let pressed = 0;
+    let opened: string[] = [];
 
     const out = collector();
     const code = await main(['menu'], {
@@ -300,20 +309,25 @@ test('menu starts a stopped gateway, then acts on single key presses', async () 
       config: launchConfig(dir, port, upstream.port),
       launch,
       readKey: async () => keys[pressed++] ?? 'q',
+      open: async (url) => {
+        opened.push(url);
+      },
     });
     assert.equal(code, 0, text(out));
     assert.equal(launched, 1, 'the gateway is started once, on entering the menu');
-    assert.equal(pressed, 3, 'the menu closes on Q and reads no further');
+    assert.equal(pressed, 4, 'the menu closes on Q and reads no further');
     assert.match(text(out), /后台启动（http:\/\/127\.0\.0\.1:\d+，PID \d+）。/);
     assert.match(text(out), /WebVPN 登录完成。/);
     assert.doesNotMatch(text(out), /hfut-ai4s status/, 'the window is the interface here, not a command to type');
     assert.match(text(out), /──────── 网关控制：运行中，PID \d+ ────────/);
     assert.match(
       text(out),
-      / {2}S \/ 1 {2}查看状态\n {2}T \/ 2 {2}启动 \/ 停止\n {2}R \/ 3 {2}重启\n {2}L \/ 4 {2}重新登录 WebVPN\n {2}Q \/ 5 {2}关闭窗口（网关继续在后台运行）/,
+      / {2}S \/ 1 {2}查看状态\n {2}T \/ 2 {2}启动 \/ 停止\n {2}R \/ 3 {2}重启\n {2}L \/ 4 {2}重新登录 WebVPN\n {2}P \/ 5 {2}打开状态页\n {2}Q \/ 6 {2}关闭窗口（网关继续在后台运行）/,
     );
     assert.match(text(out), /没有“x”对应的操作。/);
     assert.match(text(out), /WebVPN\s+ticket 有效/, 'S shows the status');
+    assert.ok(gw, 'the gateway was started');
+    assert.deepEqual(opened, [`${started().base}/`], 'P opens the status page of the gateway it shows');
     assert.match(text(out), /窗口关闭后网关继续在后台运行。/);
   } finally {
     await startedGateway(gw);
@@ -457,6 +471,109 @@ test('autostart refuses anything but on, off and status without touching the Sta
     assert.equal(fs.existsSync(startup), before, 'a refused command changes nothing');
   } finally {
     removeDir(dir);
+  }
+});
+
+test('status lists what the gateway has been asked and how it went', async () => {
+  const dir = tempDir();
+  let limited = false;
+  const json = { 'Content-Type': 'application/json' };
+  const upstream = await startMockWebvpn((req, res) => {
+    if (limited && req.headers.authorization) {
+      limited = false;
+      res.writeHead(429, { ...json, 'Retry-After': '0' });
+      res.end('{}');
+      return;
+    }
+    if (req.headers.authorization === 'Bearer bad') {
+      res.writeHead(401, { ...json });
+      res.end(JSON.stringify({ error: { message: 'Invalid API key' } }));
+      return;
+    }
+    res.writeHead(200, { ...json });
+    res.end(completion('ok'));
+  });
+  let gw: Started | null = null;
+  try {
+    upstream.validTickets.add(`${COOKIE_NAME}=t1`);
+    gw = await startOnKnownPort(dir, upstream.port);
+    setTicket(gw.gateway, 't1');
+    const chat = (key: string): Promise<Response> =>
+      fetch(`${gw?.base}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { ...json, Authorization: `Bearer ${key}` },
+        body: chatBody(false),
+      });
+    limited = true;
+    assert.equal((await chat('good')).status, 200);
+    assert.equal((await chat('bad')).status, 401);
+
+    const out = collector();
+    assert.equal(await main(['status'], { ...out, config: gw.gateway.config }), 0, text(out));
+    assert.match(text(out), /请求\s+启动以来 2 个：成功 1，客户端错误 1，失败 0/);
+    assert.match(text(out), /限流\s+上游返回 429 共 1 次，均已自动重试/);
+    assert.match(
+      text(out),
+      /最近请求\s+\d{2}:\d{2}:\d{2} POST \/v1\/chat\/completions → 401，\d+ 毫秒\n最近请求\s+\d{2}:\d{2}:\d{2} POST \/v1\/chat\/completions → 200，[\d.]+ (?:毫秒|秒)/,
+      'the latest first',
+    );
+    assert.doesNotMatch(text(out), /Bearer|最近错误/, 'keys stay out of the status, and a bad key is the client doing');
+  } finally {
+    if (gw) await gw.gateway.stop();
+    await upstream.close();
+    removeDir(dir);
+  }
+});
+
+test('panel opens the status page of the running gateway, and says when there is none', async () => {
+  const dir = tempDir();
+  const upstream = await startMockWebvpn();
+  let gw: Started | null = null;
+  const opened: string[] = [];
+  const open = async (url: string): Promise<void> => {
+    opened.push(url);
+  };
+  try {
+    const away = collector();
+    assert.equal(await main(['panel'], { ...away, open, config: unusedConfig(dir) }), 1);
+    assert.match(text(away), /没有在运行/);
+    assert.deepEqual(opened, [], 'there is nothing to show');
+
+    upstream.validTickets.add(`${COOKIE_NAME}=t1`);
+    gw = await startOnKnownPort(dir, upstream.port);
+    const out = collector();
+    assert.equal(await main(['panel'], { ...out, open, config: gw.gateway.config }), 0, text(out));
+    assert.deepEqual(opened, [`${gw.base}/`]);
+    assert.match(text(out), new RegExp(`状态页：${gw.base}/`));
+
+    const noBrowser = collector();
+    assert.equal(
+      await main(['panel'], { ...noBrowser, config: gw.gateway.config, open: async () => { throw new Error('xdg-open: ENOENT'); } }),
+      1,
+    );
+    assert.match(text(noBrowser), /状态页：.*\n.*无法自动打开浏览器：xdg-open: ENOENT/, 'the address is printed before the attempt');
+  } finally {
+    if (gw) await gw.gateway.stop();
+    await upstream.close();
+    removeDir(dir);
+  }
+});
+
+test('a configuration the gateway refuses is reported, whatever the command', async () => {
+  const names = ['HFUT_AI_HOST', 'HFUT_AI_CLIENT_KEY', 'HFUT_AI_DATA_DIR'] as const;
+  const saved = names.map((name) => [name, process.env[name]] as const);
+  process.env.HFUT_AI_HOST = '0.0.0.0';
+  delete process.env.HFUT_AI_CLIENT_KEY;
+  delete process.env.HFUT_AI_DATA_DIR;
+  try {
+    const out = collector();
+    assert.equal(await main(['status'], out), 1);
+    assert.match(text(out), /配置有误：.*HFUT_AI_CLIENT_KEY/);
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   }
 });
 
