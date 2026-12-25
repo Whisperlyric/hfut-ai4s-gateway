@@ -17,6 +17,7 @@ const USAGE = `${pkg.name} ${pkg.version} — 合工大 AI4S 平台的本地 Ope
 用法：${COMMAND} <命令>
 
   start        在后台启动网关（不弹窗口）；没有登录态时自动打开浏览器登录
+  menu         启动后留在窗口里，用按键菜单查看状态、启动/停止、重启、登录（start.cmd 用的是它）
   stop         停止后台网关
   restart      先停止，再启动
   status       运行状态、WebVPN ticket 是否有效、最近错误
@@ -54,6 +55,8 @@ export interface CliIo {
   /** Starts the server in the background; tests start it in-process instead. */
   launch?: (entry: string) => Promise<void>;
   fetchImpl?: typeof fetch;
+  /** Waits for one key press of the `menu`; tests feed a script. */
+  readKey?: () => Promise<string>;
 }
 
 interface Options {
@@ -188,7 +191,7 @@ function launchDetached(entry: string): Promise<void> {
 }
 
 /** Says whether requests can go out right now, opening the browser for a sign-in when they cannot. */
-async function readyCheck(io: CliIo): Promise<number> {
+async function readyCheck(io: CliIo, hint = true): Promise<number> {
   const base = `http://${io.config.host}:${io.config.port}`;
   const reply = await call(io, 'GET', '/admin/status?validate=1', {
     admin: true,
@@ -216,11 +219,11 @@ async function readyCheck(io: CliIo): Promise<number> {
     }
   }
   io.print(`客户端 Base URL：${base}/v1`);
-  io.print(`查看状态：${COMMAND} status　停止：${COMMAND} stop`);
+  if (hint) io.print(`查看状态：${COMMAND} status　停止：${COMMAND} stop`);
   return 0;
 }
 
-async function cmdStart(io: CliIo): Promise<number> {
+async function cmdStart(io: CliIo, options: { hint?: boolean } = {}): Promise<number> {
   let health = await probe(io);
   if (health && isLegacy(health)) {
     io.print(legacyNotice(io, '再执行 ' + COMMAND + ' start'));
@@ -251,7 +254,7 @@ async function cmdStart(io: CliIo): Promise<number> {
     if (io.reloadConfig) io.config = io.reloadConfig();
     io.print(`网关已在后台启动（${base}，PID ${health.pid}）。`);
   }
-  return readyCheck(io);
+  return readyCheck(io, options.hint ?? true);
 }
 
 async function cmdStop(io: CliIo, quietIfStopped = false): Promise<number> {
@@ -275,10 +278,11 @@ async function cmdStop(io: CliIo, quietIfStopped = false): Promise<number> {
   return 1;
 }
 
-async function cmdStatus(io: CliIo): Promise<number> {
+async function cmdStatus(io: CliIo, inMenu = false): Promise<number> {
   const health = await probe(io);
   if (!health) {
-    io.print(`网关没有在运行。启动：${COMMAND} start，或双击 start.cmd。`);
+    // Inside the menu window the next key press is one away; on a command line it is not.
+    io.print(inMenu ? '网关没有在运行。' : `网关没有在运行。启动：${COMMAND} start，或双击 start.cmd。`);
     return 1;
   }
   const config = io.config;
@@ -413,13 +417,114 @@ async function cmdAutostart(io: CliIo, action: string): Promise<number> {
     io.print(`设置失败：${errorText(error)}`);
     return 1;
   }
-  io.print('已开启：登录 Windows 后在后台启动网关，不弹窗口。');
+  io.print('已开启：登录 Windows 后在后台静默启动网关。');
   io.print(`快捷方式：${link}`);
   return 0;
 }
 
+/** Letter, digit alternative and label. The digits keep the menu usable under a Chinese input method. */
+const MENU_ITEMS: [letter: string, digit: string, label: string][] = [
+  ['s', '1', '查看状态'],
+  ['t', '2', '启动 / 停止'],
+  ['r', '3', '重启'],
+  ['l', '4', '重新登录 WebVPN'],
+  ['q', '5', '关闭窗口（网关继续在后台运行）'],
+];
+
+/** Lines that arrived together on a piped stdin; consumed one key at a time. */
+const typedAhead: string[] = [];
+
+/**
+ * Waits for one key: a single character from a terminal in raw mode, or a whole
+ * line when input is piped. Arrow and function keys arrive as escape sequences
+ * in a terminal and are not menu input.
+ */
+export function readKey(input: NodeJS.ReadableStream & { isTTY?: boolean }, raw: boolean): Promise<string> {
+  if (typedAhead.length > 0) return Promise.resolve(typedAhead.shift() as string);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (key: string): void => {
+      if (settled) return;
+      settled = true;
+      input.off('data', onData);
+      input.off('end', onEnd);
+      resolve(key);
+    };
+    const onData = (chunk: string | Buffer): void => {
+      const text = String(chunk);
+      if (raw) {
+        if (!(text.length > 1 && text.startsWith('\u001b'))) finish(text.toLowerCase());
+        return;
+      }
+      const lines = text.split(/\r?\n/).map((line) => line.trim().toLowerCase()).filter(Boolean);
+      if (lines.length === 0) return;
+      typedAhead.push(...lines);
+      finish(typedAhead.shift() as string);
+    };
+    const onEnd = (): void => finish('q');
+    input.on('data', onData);
+    input.once('end', onEnd);
+    if (raw) (input as typeof process.stdin).setRawMode?.(true);
+    input.resume();
+  });
+}
+
+function readKeyFromTerminal(): Promise<string> {
+  const wasRaw = process.stdin.isTTY === true;
+  return readKey(process.stdin, wasRaw).finally(() => {
+    if (wasRaw) process.stdin.setRawMode(false);
+    if (typedAhead.length === 0) process.stdin.pause();
+  });
+}
+
+/**
+ * The window a double-click on `start.cmd` leaves open. The gateway itself runs
+ * in the background; this loop is where it can be checked, stopped or signed in
+ * again by people who never open a terminal.
+ */
+async function cmdMenu(io: CliIo): Promise<number> {
+  const readKey = io.readKey ?? readKeyFromTerminal;
+  await cmdStart(io, { hint: false });
+  for (;;) {
+    const health = await probe(io);
+    const state = health ? `运行中，PID ${health.pid ?? '?'}` : '未运行';
+    io.print('');
+    io.print(`──────── 网关控制：${state} ────────`);
+    for (const [letter, digit, label] of MENU_ITEMS) {
+      io.print(`  ${letter.toUpperCase()} / ${digit}  ${label}`);
+    }
+    io.print('按对应的键（无需回车）：');
+    const key = await readKey();
+    const choice = MENU_ITEMS.find(([letter, digit]) => key === letter || key === digit);
+    if (!choice && key !== '\u0003' && key !== '\u001b') {
+      io.print(`没有“${key}”对应的操作。`);
+      continue;
+    }
+    io.print('');
+    switch (choice?.[0]) {
+      case 's':
+        await cmdStatus(io, true);
+        break;
+      case 't':
+        // A toggle: from either state this key gets the gateway to the other one.
+        if (health) await cmdStop(io);
+        else await cmdStart(io, { hint: false });
+        break;
+      case 'r':
+        if ((await cmdStop(io, true)) === 0) await cmdStart(io, { hint: false });
+        break;
+      case 'l':
+        await cmdLogin(io, false);
+        break;
+      default:
+        io.print(health ? '窗口关闭后网关继续在后台运行。' : '网关没有在运行。');
+        return 0;
+    }
+  }
+}
+
 function legacyNotice(io: CliIo, next: string, commandUnsupported = true): string {
-  const ability = commandUnsupported ? '，不支持这条命令' : '';
+  const ability = commandUnsupported ? '（这条命令它还不支持）' : '';
   return `端口 ${io.config.port} 上运行的是改名前的旧版网关${ability}。请先在它的窗口里按 Ctrl+C 停止，${next}。`;
 }
 
@@ -433,6 +538,7 @@ export async function main(argv: string[], io: Partial<CliIo> = {}): Promise<num
     reloadConfig: io.config ? undefined : () => resolveConfig(),
     launch: io.launch,
     fetchImpl: io.fetchImpl,
+    readKey: io.readKey,
   };
 
   const [command = 'help', ...rest] = argv;
@@ -452,6 +558,8 @@ export async function main(argv: string[], io: Partial<CliIo> = {}): Promise<num
   switch (command) {
     case 'start':
       return cmdStart(context);
+    case 'menu':
+      return cmdMenu(context);
     case 'stop':
       return cmdStop(context);
     case 'restart': {

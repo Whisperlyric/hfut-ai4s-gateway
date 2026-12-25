@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { main } from '../src/cli.ts';
+import stream from 'node:stream';
+import { main, readKey } from '../src/cli.ts';
 import { loadConfig, type GatewayConfig } from '../src/config.ts';
 import type { HfutGateway } from '../src/gateway.ts';
 import {
@@ -259,6 +260,121 @@ test('start refuses a port that another program holds', async () => {
   }
 });
 
+/** The CLI's view of a gateway that `startGateway` starts on `port` against the mock WebVPN. */
+function launchConfig(dir: string, port: number, upstreamPort: number): GatewayConfig {
+  return loadConfig({
+    dataDir: dir,
+    port,
+    webvpnBase: `http://127.0.0.1:${upstreamPort}/v1`,
+    adminToken: 'test-admin-token',
+    ticketProbeTimeoutMs: 2000,
+    loginTimeoutMs: 1000,
+    verbose: false,
+  } as Partial<GatewayConfig>);
+}
+
+test('menu starts a stopped gateway, then acts on single key presses', async () => {
+  const dir = tempDir();
+  const upstream = await startMockWebvpn();
+  let gw: Started | null = null;
+  try {
+    upstream.validTickets.add(`${COOKIE_NAME}=new`);
+    // TypeScript cannot see the assignment inside `launch`, which runs before the login stub.
+    const running = (): HfutGateway => {
+      assert.ok(gw, 'the gateway was started');
+      return gw.gateway;
+    };
+    const login = loginStub(() => setTicket(running(), 'new'));
+    const port = await freePort();
+    let launched = 0;
+    const launch = async (): Promise<void> => {
+      launched += 1;
+      gw = await startGateway({ dir, upstreamPort: upstream.port, login, overrides: { port } });
+    };
+    const keys = ['x', 's', 'q', 't'];
+    let pressed = 0;
+
+    const out = collector();
+    const code = await main(['menu'], {
+      ...out,
+      config: launchConfig(dir, port, upstream.port),
+      launch,
+      readKey: async () => keys[pressed++] ?? 'q',
+    });
+    assert.equal(code, 0, text(out));
+    assert.equal(launched, 1, 'the gateway is started once, on entering the menu');
+    assert.equal(pressed, 3, 'the menu closes on Q and reads no further');
+    assert.match(text(out), /后台启动（http:\/\/127\.0\.0\.1:\d+，PID \d+）。/);
+    assert.match(text(out), /WebVPN 登录完成。/);
+    assert.doesNotMatch(text(out), /hfut-ai4s status/, 'the window is the interface here, not a command to type');
+    assert.match(text(out), /──────── 网关控制：运行中，PID \d+ ────────/);
+    assert.match(
+      text(out),
+      / {2}S \/ 1 {2}查看状态\n {2}T \/ 2 {2}启动 \/ 停止\n {2}R \/ 3 {2}重启\n {2}L \/ 4 {2}重新登录 WebVPN\n {2}Q \/ 5 {2}关闭窗口（网关继续在后台运行）/,
+    );
+    assert.match(text(out), /没有“x”对应的操作。/);
+    assert.match(text(out), /WebVPN\s+ticket 有效/, 'S shows the status');
+    assert.match(text(out), /窗口关闭后网关继续在后台运行。/);
+  } finally {
+    await startedGateway(gw);
+    await upstream.close();
+    removeDir(dir);
+  }
+});
+
+test('menu stops a running gateway with T and shows it as stopped', async () => {
+  const dir = tempDir();
+  const upstream = await startMockWebvpn();
+  let gw: Started | null = null;
+  try {
+    upstream.validTickets.add(`${COOKIE_NAME}=t1`);
+    gw = await startOnKnownPort(dir, upstream.port, { onShutdown: () => void gw?.gateway.stop() });
+    setTicket(gw.gateway, 't1');
+    const { base, config } = { base: gw.base, config: gw.gateway.config };
+    const keys = ['2', '1', 'q'];
+    let pressed = 0;
+
+    const out = collector();
+    const code = await main(['menu'], { ...out, config, readKey: async () => keys[pressed++] ?? 'q' });
+    assert.equal(code, 0, text(out));
+    assert.doesNotMatch(text(out), /后台启动/, 'a running gateway is left alone on entering the menu');
+    assert.match(text(out), /网关已停止。/, 'the digit works like the letter');
+    assert.match(text(out), /──────── 网关控制：未运行 ────────\n {2}S \/ 1/, 'the menu offers the next action');
+    assert.doesNotMatch(text(out), /hfut-ai4s start/, 'the window is the interface here, not a command to type');
+    assert.match(text(out), /网关没有在运行。/);
+    assert.equal(await fetch(`${base}/health`).then(() => 'up', () => 'down'), 'down');
+  } finally {
+    await startedGateway(gw);
+    await upstream.close();
+    removeDir(dir);
+  }
+});
+
+test('menu quits on Ctrl+C without touching the gateway', async () => {
+  const dir = tempDir();
+  const upstream = await startMockWebvpn();
+  let gw: Started | null = null;
+  try {
+    upstream.validTickets.add(`${COOKIE_NAME}=t1`);
+    gw = await startOnKnownPort(dir, upstream.port);
+    setTicket(gw.gateway, 't1');
+    const { base, config } = { base: gw.base, config: gw.gateway.config };
+    const out = collector();
+    const code = await main(['menu'], { ...out, config, readKey: async () => '\u0003' });
+    assert.equal(code, 0, text(out));
+    assert.match(text(out), /窗口关闭后网关继续在后台运行。/);
+    assert.equal(await fetch(`${base}/health`).then(() => 'up', () => 'down'), 'up');
+  } finally {
+    await startedGateway(gw);
+    await upstream.close();
+    removeDir(dir);
+  }
+});
+
+function startedGateway(gw: Started | null): Promise<void> {
+  return gw ? gw.gateway.stop() : Promise.resolve();
+}
+
 test('login --fresh clears the browser profile through the CLI', async () => {
   const dir = tempDir();
   const upstream = await startMockWebvpn();
@@ -342,4 +458,38 @@ test('autostart refuses anything but on, off and status without touching the Sta
   } finally {
     removeDir(dir);
   }
+});
+
+// `readKey` keeps its own queue of lines that arrived together, so the tests take turns with it.
+test('readKey takes single keys from a terminal and ignores escape sequences', { concurrency: false }, async () => {
+  const input = new stream.PassThrough() as stream.PassThrough & { isTTY?: boolean; setRawMode?: (mode: boolean) => void };
+  let raw = false;
+  input.setRawMode = (mode: boolean): typeof input => {
+    raw = mode;
+    return input;
+  };
+
+  const first = readKey(input, true);
+  assert.equal(raw, true, 'the terminal is put into raw mode while waiting');
+  input.write('\u001b[A');
+  input.write('S');
+  assert.equal(await first, 's', 'the arrow key is dropped and the letter comes back in lower case');
+
+  const second = readKey(input, true);
+  input.write('\u0003');
+  assert.equal(await second, '\u0003', 'Ctrl+C reaches the menu as a key of its own');
+  input.end();
+});
+
+test('readKey takes lines from a piped input, one per call, and ends on EOF', { concurrency: false }, async () => {
+  const input = new stream.PassThrough();
+
+  const first = readKey(input, false);
+  input.write('x\r\nS\n');
+  assert.equal(await first, 'x');
+  assert.equal(await readKey(input, false), 's', 'the second line that arrived earlier is not lost');
+
+  const last = readKey(input, false);
+  input.end();
+  assert.equal(await last, 'q', 'a closed input closes the menu');
 });
