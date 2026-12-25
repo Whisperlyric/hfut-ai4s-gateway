@@ -1,9 +1,19 @@
-# 从源码构建
+# 从源码运行
 
-## 准备
+## 只运行
 
 - [Node.js](https://nodejs.org) 24 或更高版本：直接运行 TypeScript 源码，无需编译
 - Chrome 或 Edge：登录 WebVPN 时打开浏览器
+
+```shell
+git clone https://github.com/Whisperlyric/hfut-ai4s-gateway.git
+cd hfut-ai4s-gateway
+node bin/hfut-ai4s-gateway.js start
+```
+
+不需要 `npm install`。Windows 也可以双击 `start.cmd`。不执行 `npm link` 时，`hfut-ai4s` 命令要写成 `node bin/hfut-ai4s-gateway.js <命令>`。
+
+## 开发
 
 在仓库根目录：
 
@@ -43,9 +53,9 @@ npm run typecheck
 npm run build
 ```
 
-把 `src/` 编译到 `dist/`。`npm ci`、`npm pack`、`npm publish` 以及从 git 安装时都会自动执行。发布包只带编译后的 JavaScript；源码检出则由 Node 直接运行 TypeScript。
+把 `src/` 编译到 `dist/`。`npm ci`、`npm pack` 和 `npm publish` 时会自动执行。发布包只带编译后的 JavaScript；源码检出则由 Node 直接运行 TypeScript。npm 11.21 的全局 git 安装会在 prepare 阶段找不到 tsc，因此当前不用 `npm install -g github:...`。
 
-推送或提 PR 时，GitHub Actions 会在 Windows 和 Linux 上依次运行测试、类型检查和一次真实的打包安装。
+推送或提 PR 时，GitHub Actions 会在 Windows 和 Linux 上依次运行测试、类型检查和一次真实的打包安装；推送 `v*` 标签时，Release 工作流会把 tgz 附到对应 Release。
 
 ## 仓库结构
 
@@ -91,7 +101,7 @@ npm run build
 
 执行步骤：
 
-1. 安装并启动：`npm install -g github:Whisperlyric/hfut-ai4s-gateway`，然后 `hfut-ai4s start`。首次会弹出浏览器，请用户本人完成统一认证。
+1. 安装并启动：`npm install -g https://github.com/Whisperlyric/hfut-ai4s-gateway/releases/latest/download/hfut-ai4s-gateway.tgz`，然后 `hfut-ai4s start`；也可以克隆源码后直接 `node bin/hfut-ai4s-gateway.js start`，不需要 `npm install`。首次会弹出浏览器，请用户本人完成统一认证。
 2. 验证：
 
    ```shell

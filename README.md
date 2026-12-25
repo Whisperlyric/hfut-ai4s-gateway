@@ -6,16 +6,38 @@
 
 需要 [Node.js](https://nodejs.org) 24 或更高版本，以及 Chrome 或 Edge。
 
+### 从源码直接运行（推荐）
+
 ```shell
-npm install -g github:Whisperlyric/hfut-ai4s-gateway
+git clone https://github.com/Whisperlyric/hfut-ai4s-gateway.git
+cd hfut-ai4s-gateway
+node bin/hfut-ai4s-gateway.js start
 ```
 
-或[从源码运行](docs/development.md)。
+源码检出不需要 `npm install`：Node 24 直接运行 TypeScript。Windows 也可以双击 `start.cmd`。源码里没有全局 `hfut-ai4s` 命令；需要时把命令写成 `node bin/hfut-ai4s-gateway.js <命令>`，或按[从源码运行](docs/development.md)执行 `npm link`。
+
+### 从 Release 安装
+
+```shell
+npm install -g https://github.com/Whisperlyric/hfut-ai4s-gateway/releases/latest/download/hfut-ai4s-gateway.tgz
+```
+
+Release 里的 tgz 已带编译好的 `dist/`，安装时不需要 TypeScript，也不需要 git。
+
+`npm install -g github:...` 在 npm 11.21 的全局安装下会因为 prepare 找不到 tsc 而失败，暂时不要使用；npm registry 也尚未发布。
 
 ## 快速开始
 
+从 Release 安装后：
+
 ```
 hfut-ai4s start
+```
+
+从源码直接运行时：
+
+```
+node bin/hfut-ai4s-gateway.js start
 ```
 
 首次运行会打开浏览器，在里面完成统一认证。之后在任意 OpenAI 兼容客户端里这样填：
