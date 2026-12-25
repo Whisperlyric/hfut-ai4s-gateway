@@ -27,6 +27,7 @@ const CLIENT_ONLY_HEADERS = new Set([
   'origin',
   'referer',
   'x-admin-token',
+  'x-gateway-key',
 ]);
 
 /** Describe the upstream body as it was sent; the gateway forwards it decoded and with its own framing. */
@@ -94,6 +95,8 @@ export class WebVpnProxy {
   private readonly login: LoginCoordinator;
   private readonly log: (message: string) => void;
   private ticketCheck: { ticket: string; checkedAt: number } | null = null;
+  /** What happened on the way to the platform since the gateway started. */
+  readonly counters = { rateLimited: 0, retried: 0, renewed: 0 };
 
   constructor(
     config: GatewayConfig,
@@ -125,11 +128,20 @@ export class WebVpnProxy {
 
   /**
    * Makes sure an authenticated ticket is in place, signing in if needed.
-   * Rejects with GatewayHttpError when the ticket cannot be obtained.
+   * Rejects with GatewayHttpError when the ticket cannot be obtained. A caller that
+   * can do without the platform passes `interactive: false`: it then gets that error
+   * at once when a sign-in would be needed, instead of waiting for someone to sign in.
    */
-  async prepare(signal?: AbortSignal): Promise<void> {
+  async prepare(signal?: AbortSignal, options: { interactive?: boolean } = {}): Promise<void> {
     let ticket = this.cookieStore.getHeader();
     if (ticket && !(await this.isTicketStale(ticket, signal))) return;
+    if (options.interactive === false) {
+      throw new GatewayHttpError(
+        503,
+        'WebVPN ticket is missing or expired; sign in to reach the platform',
+        'webvpn_login_required',
+      );
+    }
     if (ticket) {
       this.log('WebVPN session expired; signing in again');
       this.dropTicket();
@@ -151,7 +163,11 @@ export class WebVpnProxy {
     }
   }
 
-  async execute(request: ProxyRequest, signal?: AbortSignal): Promise<UpstreamResponse> {
+  async execute(
+    request: ProxyRequest,
+    signal?: AbortSignal,
+    options: { interactive?: boolean } = {},
+  ): Promise<UpstreamResponse> {
     const incoming = new URL(request.pathWithSearch, 'http://127.0.0.1');
     const path = incoming.pathname;
     const search = incoming.search;
@@ -190,7 +206,15 @@ export class WebVpnProxy {
               'webvpn_auth_error',
             );
           }
+          if (options.interactive === false) {
+            throw new GatewayHttpError(
+              503,
+              'WebVPN ticket expired during the request; sign in to reach the platform',
+              'webvpn_login_required',
+            );
+          }
           authRetryUsed = true;
+          this.counters.renewed += 1;
           this.log('WebVPN session expired during a request; signing in again');
           this.dropTicket();
           await this.login.login();
@@ -199,6 +223,7 @@ export class WebVpnProxy {
 
         if (response.status === 429 && retries429 < this.config.max429Retries) {
           retries429 += 1;
+          this.counters.rateLimited += 1;
           const delay = parseRetryAfter(
             response.headers['retry-after'],
             retries429,
@@ -212,6 +237,7 @@ export class WebVpnProxy {
 
         if ((response.status === 503 || response.status === 504) && retries503 < this.config.max503Retries) {
           retries503 += 1;
+          this.counters.retried += 1;
           const delay = this.backoffDelay(retries503);
           this.log(`Upstream ${response.status}; retry ${retries503}/${this.config.max503Retries} in ${delay}ms`);
           await sleep(delay, signal);
@@ -224,6 +250,7 @@ export class WebVpnProxy {
         lastError = error instanceof Error ? error : new Error(String(error));
         if (retries503 < this.config.max503Retries) {
           retries503 += 1;
+          this.counters.retried += 1;
           const delay = this.backoffDelay(retries503);
           this.log(`Upstream network error; retry ${retries503}/${this.config.max503Retries} in ${delay}ms: ${lastError.message}`);
           await sleep(delay, signal);
