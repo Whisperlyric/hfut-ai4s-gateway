@@ -1,22 +1,38 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import path from 'node:path';
 import pkg from '../package.json' with { type: 'json' };
 import type { GatewayConfig } from './config.ts';
 import { CookieStore } from './cookie-store.ts';
+import { GatewayHttpError } from './errors.ts';
 import { FileLog } from './file-log.ts';
 import { BrowserLogin } from './browser-login.ts';
 import { LoginCoordinator, type LoginDriver } from './login.ts';
+import { isModelList, ModelsCache } from './models-cache.ts';
+import { PANEL_HTML } from './panel.ts';
 import { AsyncSemaphore, withSlot } from './queue.ts';
 import { forwardableResponseHeaders, type ProxyRequest, WebVpnProxy } from './proxy.ts';
+import { RequestStats, type StatsSnapshot } from './stats.ts';
 import type { UpstreamResponse } from './upstream.ts';
 import { bridgeChatStream } from './stream-bridge.ts';
-import { GatewayHttpError } from './errors.ts';
-import { isAbortError } from './util.ts';
+import { isAbortError, isLoopbackAddress, matchesSecret, ownAddresses } from './util.ts';
 
 export { GatewayHttpError } from './errors.ts';
 export type { LoginDriver } from './login.ts';
+
+/** How long the status page's answer about the ticket stands before the WebVPN is asked again. */
+const PANEL_VALIDATION_INTERVAL_MS = 30_000;
+
+export interface GatewayDeps {
+  login?: LoginDriver;
+  onShutdown?: () => void;
+  /** The address a request came from; tests speak for devices on the network through it. */
+  peerOf?: (request: IncomingMessage) => string;
+}
+
+/** Request counters plus what the proxy counted on the way to the platform. */
+type Counters = StatsSnapshot & { rateLimited: number; retried: number; renewed: number };
 
 export class HfutGateway {
   readonly config: GatewayConfig;
@@ -24,16 +40,24 @@ export class HfutGateway {
   readonly login: LoginCoordinator;
   readonly proxy: WebVpnProxy;
   readonly semaphore: AsyncSemaphore;
+  readonly stats = new RequestStats();
+  private readonly modelsCache: ModelsCache;
   private server: http.Server | null = null;
   private lastError: string | null = null;
   private fileLog: FileLog | null = null;
   private readonly onShutdown: (() => void) | null;
+  private readonly peerOf: (request: IncomingMessage) => string;
+  private readonly own: Set<string>;
+  private ticketChecked: { at: number; valid: boolean | null } | null = null;
   private readonly startedAt = new Date();
 
-  constructor(config: GatewayConfig, deps: { login?: LoginDriver; onShutdown?: () => void } = {}) {
+  constructor(config: GatewayConfig, deps: GatewayDeps = {}) {
     this.config = config;
     this.cookieStore = new CookieStore(config.cookieFile);
+    this.modelsCache = new ModelsCache(path.join(config.dataDir, 'models-cache.json'));
     this.onShutdown = deps.onShutdown ?? null;
+    this.peerOf = deps.peerOf ?? ((request) => request.socket.remoteAddress ?? '');
+    this.own = ownAddresses();
     const driver = deps.login ?? new BrowserLogin(config, this.cookieStore, (message) => this.log(message));
     this.login = new LoginCoordinator(driver, {
       cooldownMs: config.loginCooldownMs,
@@ -68,6 +92,9 @@ export class HfutGateway {
     });
     const address = this.server.address() as AddressInfo;
     this.log(`${pkg.name} ${pkg.version} listening on http://${this.config.host}:${address.port}`);
+    if (!isLoopbackAddress(this.config.host)) {
+      this.log('Devices on the network must send HFUT_AI_CLIENT_KEY as x-gateway-key or as the Bearer token');
+    }
     this.log(`WebVPN base: ${this.config.webvpnBase}`);
     this.log(`Data directory: ${this.config.dataDir}`);
     this.log(`Admin token file: ${this.config.adminTokenFile}`);
@@ -117,7 +144,13 @@ export class HfutGateway {
     return controller.signal;
   }
 
-  private requireLoopbackHost(request: IncomingMessage): void {
+  /** Whether the request came from this machine: over loopback, or from a program that used one of its own addresses. */
+  private isLocal(request: IncomingMessage): boolean {
+    const peer = this.peerOf(request).split('%')[0].toLowerCase();
+    return isLoopbackAddress(peer) || this.own.has(peer);
+  }
+
+  private requireLocalHost(request: IncomingMessage): void {
     const hostHeader = request.headers.host;
     if (!hostHeader) throw new GatewayHttpError(400, 'Missing Host header', 'bad_host');
     let hostname: string;
@@ -126,8 +159,12 @@ export class HfutGateway {
     } catch {
       throw new GatewayHttpError(400, 'Invalid Host header', 'bad_host');
     }
-    if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(hostname)) {
-      throw new GatewayHttpError(403, 'Gateway only accepts loopback requests', 'forbidden_host');
+    const bare = hostname.startsWith('[') ? hostname.slice(1, -1) : hostname;
+    // Only a request from this machine may name it. A device on the network reaches the
+    // gateway by its LAN address instead, and a web page that names something else is
+    // trying to pass for this machine.
+    if (!isLoopbackAddress(bare) && !this.own.has(bare)) {
+      throw new GatewayHttpError(403, 'Gateway only accepts requests that name this machine', 'forbidden_host');
     }
   }
 
@@ -135,11 +172,21 @@ export class HfutGateway {
     // Before the data directory is set up there is no token, and nothing may pass with an empty one.
     if (!this.config.adminToken) return false;
     const supplied = request.headers['x-admin-token'];
-    if (typeof supplied !== 'string') return false;
-    const expectedBuffer = Buffer.from(this.config.adminToken);
-    const suppliedBuffer = Buffer.from(supplied);
-    if (expectedBuffer.length !== suppliedBuffer.length) return false;
-    return crypto.timingSafeEqual(expectedBuffer, suppliedBuffer);
+    return typeof supplied === 'string' && matchesSecret(this.config.adminToken, supplied);
+  }
+
+  /** The key devices on the network send: a dedicated header, or the Bearer token when the client has room for one secret only. */
+  private isClientAuthorized(request: IncomingMessage): boolean {
+    const key = this.config.clientKey;
+    if (!key) return false;
+    const header = request.headers['x-gateway-key'];
+    if (typeof header === 'string' && matchesSecret(key, header)) return true;
+    const authorization = request.headers.authorization;
+    return (
+      typeof authorization === 'string' &&
+      authorization.startsWith('Bearer ') &&
+      matchesSecret(key, authorization.slice(7))
+    );
   }
 
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -154,26 +201,57 @@ export class HfutGateway {
     }
     const path = url.pathname;
     const signal = this.clientSignal(request, response);
+    const local = this.isLocal(request);
+    const isRead = method === 'GET' || method === 'HEAD';
 
     try {
-      this.requireLoopbackHost(request);
+      if (local) this.requireLocalHost(request);
+
+      if (path === '/' && isRead) {
+        response.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Frame-Options': 'DENY',
+        });
+        response.end(method === 'HEAD' ? undefined : PANEL_HTML);
+        return;
+      }
 
       if (path === '/health') {
-        this.sendJson(response, 200, {
-          ok: true,
-          name: pkg.name,
-          version: pkg.version,
-          pid: process.pid,
-          startedAt: this.startedAt.toISOString(),
-          cookie: this.cookieStore.status(),
-          queue: this.semaphore.stats(),
-          login: this.login.status(),
-          lastError: this.lastError,
-        });
+        const health: Record<string, unknown> = { ok: true, name: pkg.name, version: pkg.version };
+        // The rest describes the user's session; it stays on this machine.
+        if (local) {
+          Object.assign(health, {
+            pid: process.pid,
+            startedAt: this.startedAt.toISOString(),
+            cookie: this.cookieStore.status(),
+            queue: this.semaphore.stats(),
+            login: this.login.status(),
+            lastError: this.lastError,
+          });
+        }
+        this.sendJson(response, 200, health);
+        return;
+      }
+
+      if (path === '/panel/status' && isRead) {
+        if (!local && !this.isClientAuthorized(request)) {
+          throw new GatewayHttpError(401, 'Missing or invalid gateway key', 'unauthorized');
+        }
+        this.sendJson(response, 200, await this.panelStatus(url.searchParams.get('validate') === '1'));
         return;
       }
 
       if (path.startsWith('/admin/')) {
+        // Whatever token it presents, a device on the network has no business here.
+        if (!local) {
+          throw new GatewayHttpError(
+            403,
+            'The admin API is only available on the machine that runs the gateway',
+            'forbidden_peer',
+          );
+        }
         if (!this.isAdminAuthorized(request)) {
           this.sendJson(response, 401, {
             error: { message: 'Missing or invalid x-admin-token', type: 'unauthorized' },
@@ -185,7 +263,31 @@ export class HfutGateway {
       }
 
       if (path === '/v1' || path.startsWith('/v1/')) {
-        await this.handleV1(request, response, method, url, signal);
+        // Checked before anything is read or queued, so that a device without the key costs the gateway nothing.
+        if (!local && !this.isClientAuthorized(request)) {
+          this.stats.record(method, path, 401, Date.now() - startedAt);
+          this.sendJson(
+            response,
+            401,
+            {
+              error: {
+                message: 'Missing or invalid gateway key: send HFUT_AI_CLIENT_KEY as x-gateway-key or as the Bearer token',
+                type: 'unauthorized',
+                code: 401,
+              },
+            },
+            { Connection: 'close' },
+          );
+          return;
+        }
+        try {
+          await this.handleV1(request, response, method, url, signal);
+        } catch (error) {
+          const status = error instanceof GatewayHttpError ? error.status : isAbortError(error) ? 499 : 500;
+          this.stats.record(method, path, status, Date.now() - startedAt, new Date(startedAt));
+          throw error;
+        }
+        this.stats.record(method, path, signal.aborted ? 499 : response.statusCode || 200, Date.now() - startedAt, new Date(startedAt));
         return;
       }
 
@@ -193,6 +295,35 @@ export class HfutGateway {
     } catch (error) {
       this.sendError(response, error, startedAt, method, `${path}${url.search}`);
     }
+  }
+
+  /** What the status page shows. Nothing here names a file or holds a secret, so it may travel to a device on the network. */
+  private async panelStatus(validate: boolean): Promise<Record<string, unknown>> {
+    let valid: boolean | null | undefined;
+    if (validate) {
+      // The page polls every few seconds; asking the WebVPN that often would be a probe storm.
+      if (!this.ticketChecked || Date.now() - this.ticketChecked.at > PANEL_VALIDATION_INTERVAL_MS) {
+        this.ticketChecked = { at: Date.now(), valid: await this.proxy.checkTicket() };
+      }
+      valid = this.ticketChecked.valid;
+    }
+    const cookie = this.cookieStore.status();
+    return {
+      ok: true,
+      name: pkg.name,
+      version: pkg.version,
+      startedAt: this.startedAt.toISOString(),
+      lan: !isLoopbackAddress(this.config.host),
+      ticket: { hasCookie: cookie.hasCookie, updatedAt: cookie.updatedAt, ...(validate ? { valid } : {}) },
+      queue: this.semaphore.stats(),
+      login: this.login.status(),
+      lastError: this.lastError,
+      stats: this.counters(),
+    };
+  }
+
+  private counters(): Counters {
+    return { ...this.stats.snapshot(), ...this.proxy.counters };
   }
 
   private sendError(
@@ -271,6 +402,7 @@ export class HfutGateway {
         cookie: this.cookieStore.status(),
         queue: this.semaphore.stats(),
         login: this.login.status(),
+        stats: this.counters(),
         lastError: this.lastError,
       };
       if (url.searchParams.get('validate') === '1') {
@@ -397,6 +529,10 @@ export class HfutGateway {
     }
 
     const proxyRequest: ProxyRequest = { method, pathWithSearch, headers: request.headers, body: rawBody };
+    if (method === 'GET' && path === '/v1/models') {
+      await this.serveModels(response, proxyRequest, signal);
+      return;
+    }
     const run = async () => {
       await this.proxy.prepare(signal);
       return this.proxy.execute(proxyRequest, signal);
@@ -404,6 +540,45 @@ export class HfutGateway {
     // Reads are cheap and do not count against the inference concurrency limit.
     const upstream: UpstreamResponse = isRead ? await run() : await withSlot(this.semaphore, run, signal);
     this.sendBuffered(response, upstream);
+  }
+
+  /**
+   * The model list is what clients ask for first. Waiting for a sign-in, or failing
+   * because the WebVPN is down, would leave them with an empty model picker, so a list
+   * that was good before is served instead and marked as such in a response header.
+   */
+  private async serveModels(response: ServerResponse, proxyRequest: ProxyRequest, signal: AbortSignal): Promise<void> {
+    const cached = this.modelsCache.get();
+    let upstream: UpstreamResponse;
+    try {
+      await this.proxy.prepare(signal, { interactive: false });
+      upstream = await this.proxy.execute(proxyRequest, signal, { interactive: false });
+    } catch (error) {
+      const unreachable =
+        error instanceof GatewayHttpError && (error.status >= 500 || error.code === 'webvpn_auth_error');
+      if (!unreachable) throw error;
+      this.serveCachedModels(response, cached, error.message);
+      return;
+    }
+    if (upstream.status === 200) {
+      if (isModelList(upstream.body)) this.modelsCache.set(upstream.body);
+    } else if (upstream.status >= 500) {
+      this.serveCachedModels(response, cached, `upstream HTTP ${upstream.status}`);
+      return;
+    }
+    this.sendBuffered(response, upstream);
+  }
+
+  private serveCachedModels(response: ServerResponse, body: Buffer, reason: string): void {
+    if (response.destroyed || response.writableEnded) return;
+    this.log(`GET /v1/models -> 200 from the cached list (${reason})`);
+    response.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': String(body.length),
+      'Cache-Control': 'no-store',
+      'X-Gateway-Cached': 'models',
+    });
+    response.end(body);
   }
 
   private sendBuffered(response: ServerResponse, upstream: UpstreamResponse): void {

@@ -56,3 +56,27 @@ test('an instance that cannot get its port leaves the data directory alone', asy
     removeDir(userDir);
   }
 });
+
+test('a gateway asked to serve the network without a client key refuses to start', async () => {
+  const userDir = tempDir();
+  try {
+    const probe = http.createServer();
+    const port = await listen(probe);
+    await closeServer(probe);
+    const env: NodeJS.ProcessEnv = { ...process.env, ...userDirEnv(userDir), HFUT_AI_HOST: '0.0.0.0', HFUT_AI_PORT: String(port) };
+    delete env.HFUT_AI_CLIENT_KEY;
+    delete env.HFUT_AI_DATA_DIR;
+    const result = spawnSync(process.execPath, [path.join(ROOT, 'src', 'index.ts')], {
+      env,
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /Failed to start gateway: .*HFUT_AI_CLIENT_KEY/);
+    assert.doesNotMatch(result.stderr, /at /, 'a refused configuration is one line, not a stack trace');
+    assert.deepEqual(listTree(userDir), [], 'nothing was created on the way out');
+  } finally {
+    removeDir(userDir);
+  }
+});

@@ -1,6 +1,7 @@
-import { APP_NAME, APP_VERSION, initializeDataDir, resolveConfig } from './config.ts';
+import { APP_NAME, APP_VERSION, initializeDataDir, resolveConfig, type GatewayConfig } from './config.ts';
 import { FileLog } from './file-log.ts';
 import { HfutGateway } from './gateway.ts';
+import { clientBaseUrls, isLoopbackAddress, localHost } from './util.ts';
 
 for (const name of ['HFUT_AI_MODE', 'HFUT_AI_DIRECT_BASE']) {
   if (process.env[name]) {
@@ -8,7 +9,14 @@ for (const name of ['HFUT_AI_MODE', 'HFUT_AI_DIRECT_BASE']) {
   }
 }
 
-const config = resolveConfig();
+// A configuration the gateway refuses is reported like a failed start: one line, no stack trace.
+let config: GatewayConfig;
+try {
+  config = resolveConfig();
+} catch (error) {
+  console.log(`Failed to start gateway: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+}
 let fileLog: FileLog | null = null;
 const gateway = new HfutGateway(config, {
   onShutdown: () => {
@@ -51,8 +59,14 @@ try {
     gateway.attachFileLog(fileLog);
   }
   say(`${APP_NAME} ${APP_VERSION} listening on http://${address.host}:${address.port}`);
+  for (const { lan, url } of clientBaseUrls(config.host, address.port)) {
+    say(lan ? `LAN client base URL: ${url} (devices must send HFUT_AI_CLIENT_KEY)` : `Client base URL: ${url}`);
+  }
+  if (!isLoopbackAddress(config.host)) {
+    say('Devices on the network send HFUT_AI_CLIENT_KEY as x-gateway-key, or as the Bearer token');
+  }
+  say(`Status page: http://${localHost(config.host)}:${address.port}/`);
   if (movedFrom) say(`Moved the data directory from ${movedFrom} to ${config.dataDir}`);
-  say(`Client base URL: http://${address.host}:${address.port}/v1`);
   say(`Admin token file: ${config.adminTokenFile}`);
   say('Use Ctrl+C to stop.');
 } catch (error) {
