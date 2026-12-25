@@ -4,31 +4,30 @@ import fs from 'node:fs';
 import path from 'node:path';
 import pkg from '../package.json' with { type: 'json' };
 import { defaultDataDir, loadConfig } from '../src/config.ts';
-import { removeDir, tempDir } from './helpers.ts';
+import { isolateUserDirs, removeDir, tempDir } from './helpers.ts';
 
-const SAVED = ['LOCALAPPDATA', 'HOME', 'USERPROFILE', 'HFUT_AI_DATA_DIR'] as const;
+/** Where each platform keeps per-user application data, below the user folder. */
+const PER_USER_DATA: Record<string, string[]> = {
+  win32: [],
+  darwin: ['Library', 'Application Support'],
+  linux: ['.local', 'share'],
+};
 
-/** Points every per-user location at `dir`, so the default data directory lands inside the test's temporary folder. */
-function isolateUserDirs(dir: string): () => void {
-  const saved = SAVED.map((name) => [name, process.env[name]] as const);
-  process.env.LOCALAPPDATA = dir;
-  process.env.HOME = dir;
-  process.env.USERPROFILE = dir;
-  delete process.env.HFUT_AI_DATA_DIR;
-  return () => {
-    for (const [name, value] of saved) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
-  };
-}
-
-test('the default data directory is named after the package', () => {
+test('the default data directory follows the platform convention and is named after the package', () => {
   const dir = tempDir();
   const restore = isolateUserDirs(dir);
+  // Every branch runs on every machine, so a change to one of them shows up before CI does.
+  const realPlatform = process.platform;
+  const pretend = (platform: string): void => {
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+  };
   try {
-    assert.equal(defaultDataDir(), path.join(dir, pkg.name));
+    for (const [platform, parts] of Object.entries(PER_USER_DATA)) {
+      pretend(platform);
+      assert.equal(defaultDataDir(), path.join(dir, ...parts, pkg.name), platform);
+    }
   } finally {
+    pretend(realPlatform);
     restore();
     removeDir(dir);
   }
@@ -73,7 +72,9 @@ test('an explicit data directory leaves the pre-rename directory alone', () => {
   const dir = tempDir();
   const restore = isolateUserDirs(dir);
   try {
-    const legacy = path.join(dir, 'hfut-ai-gateway');
+    // Where a start with defaults would look for the pre-rename directory.
+    const target = defaultDataDir();
+    const legacy = path.join(path.dirname(target), 'hfut-ai-gateway');
     fs.mkdirSync(legacy, { recursive: true });
 
     const byOverride = loadConfig({ dataDir: path.join(dir, 'override') });
@@ -85,7 +86,7 @@ test('an explicit data directory leaves the pre-rename directory alone', () => {
     assert.equal(byEnv.dataDirMovedFrom, null);
 
     assert.equal(fs.existsSync(legacy), true);
-    assert.equal(fs.existsSync(path.join(dir, pkg.name)), false);
+    assert.equal(fs.existsSync(target), false);
   } finally {
     restore();
     removeDir(dir);

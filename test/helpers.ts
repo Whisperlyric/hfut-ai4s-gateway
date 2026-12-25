@@ -39,6 +39,41 @@ export function removeDir(dir: string): void {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+/** The variables that decide where per-user data goes. */
+const USER_DIR_VARS = ['LOCALAPPDATA', 'HOME', 'USERPROFILE'] as const;
+
+/** Environment variables that point every per-user location at `dir`, for a child process. */
+export function userDirEnv(dir: string): Record<string, string> {
+  return Object.fromEntries(USER_DIR_VARS.map((name) => [name, dir]));
+}
+
+/** The same for this process, until the returned function is called. */
+export function isolateUserDirs(dir: string): () => void {
+  const saved = [...USER_DIR_VARS, 'HFUT_AI_DATA_DIR'].map((name) => [name, process.env[name]] as const);
+  Object.assign(process.env, userDirEnv(dir));
+  delete process.env.HFUT_AI_DATA_DIR;
+  return () => {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  };
+}
+
+/** Everything under `dir` as paths relative to it, so that a test can compare before with after. */
+export function listTree(dir: string): string[] {
+  const entries: string[] = [];
+  const walk = (current: string, relative: string): void => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const child = relative ? `${relative}/${entry.name}` : entry.name;
+      entries.push(child);
+      if (entry.isDirectory()) walk(path.join(current, entry.name), child);
+    }
+  };
+  walk(dir, '');
+  return entries.sort();
+}
+
 export function readJson(req: http.IncomingMessage): Promise<any> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];

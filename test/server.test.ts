@@ -5,8 +5,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import pkg from '../package.json' with { type: 'json' };
-import { closeServer, listen, removeDir, tempDir } from './helpers.ts';
+import { defaultDataDir } from '../src/config.ts';
+import { closeServer, isolateUserDirs, listen, listTree, removeDir, tempDir, userDirEnv } from './helpers.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -16,16 +16,23 @@ test('an instance that cannot get its port leaves the data directory alone', asy
   const userDir = tempDir();
   const blocker = http.createServer();
   try {
-    const port = await listen(blocker);
-    const legacy = path.join(userDir, 'hfut-ai-gateway');
+    // Where the child looks for the default data directory, worked out under the same variables.
+    const restore = isolateUserDirs(userDir);
+    let dataDir: string;
+    try {
+      dataDir = defaultDataDir();
+    } finally {
+      restore();
+    }
+    const legacy = path.join(path.dirname(dataDir), 'hfut-ai-gateway');
     fs.mkdirSync(legacy, { recursive: true });
     fs.writeFileSync(path.join(legacy, 'webvpn-ticket.txt'), 'wengine_vpn_ticket=untouched');
+    const before = listTree(userDir);
 
+    const port = await listen(blocker);
     const env: NodeJS.ProcessEnv = {
       ...process.env,
-      LOCALAPPDATA: userDir,
-      HOME: userDir,
-      USERPROFILE: userDir,
+      ...userDirEnv(userDir),
       HFUT_AI_PORT: String(port),
     };
     delete env.HFUT_AI_DATA_DIR;
@@ -43,7 +50,7 @@ test('an instance that cannot get its port leaves the data directory alone', asy
       'wengine_vpn_ticket=untouched',
       'the old data directory is neither moved nor changed',
     );
-    assert.equal(fs.existsSync(path.join(userDir, pkg.name)), false, 'no new data directory is created');
+    assert.deepEqual(listTree(userDir), before, 'the failed instance left nothing behind under the user folder');
   } finally {
     await closeServer(blocker);
     removeDir(userDir);
