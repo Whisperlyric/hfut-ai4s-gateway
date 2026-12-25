@@ -3,10 +3,14 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import pkg from '../package.json' with { type: 'json' };
+import { isLoopbackAddress } from './util.ts';
 
 export interface GatewayConfig {
+  /** Bind address. Anything but a loopback address serves the local network, which requires `clientKey`. */
   host: string;
   port: number;
+  /** Shared secret that devices on the network send; empty while the gateway listens on loopback only. */
+  clientKey: string;
   webvpnBase: string;
   webvpnLoginUrl: string;
   cookieName: string;
@@ -59,6 +63,11 @@ function parseIntEnv(name: string, fallback: number): number {
   if (raw === undefined) return fallback;
   const value = Number.parseInt(raw, 10);
   return Number.isFinite(value) ? value : fallback;
+}
+
+/** The variable as set, an empty value included; undefined when it is not set at all. */
+function rawEnv(name: string): string | undefined {
+  return process.env[name];
 }
 
 export function defaultDataDir(): string {
@@ -124,13 +133,22 @@ export function resolveConfig(overrides: Partial<GatewayConfig> = {}): GatewayCo
   const dataDir = customDataDir ?? defaultDataDir();
   const adminTokenFile = overrides.adminTokenFile ?? path.join(dataDir, 'admin-token.txt');
 
+  const host = overrides.host ?? env('HFUT_AI_HOST') ?? '127.0.0.1';
+  const clientKey = overrides.clientKey ?? rawEnv('HFUT_AI_CLIENT_KEY') ?? '';
+  if (!isLoopbackAddress(host) && clientKey.length < 16) {
+    throw new Error(
+      `HFUT_AI_CLIENT_KEY is required when the gateway listens on ${host}: set a key of at least 16 characters for devices on the network`,
+    );
+  }
+
   const maxConcurrency = Math.max(
     1,
     Math.min(8, overrides.maxConcurrency ?? parseIntEnv('HFUT_AI_MAX_CONCURRENCY', 1)),
   );
 
   return {
-    host: '127.0.0.1',
+    host,
+    clientKey,
     port: overrides.port ?? parseIntEnv('HFUT_AI_PORT', 8787),
     webvpnBase: overrides.webvpnBase ?? env('HFUT_AI_WEBVPN_BASE') ?? DEFAULT_WEBVPN_BASE,
     webvpnLoginUrl:
