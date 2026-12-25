@@ -92,6 +92,18 @@ curl http://127.0.0.1:8787/health
 
 Windows PowerShell 里请用 `curl.exe`，并先把 Key 放进 `$env:HFUT_API_KEY`。全部接口见[配置](docs/configuration.md)。
 
+## 常见问题
+
+### 回复为什么不逐字出现？
+
+网关对上游坚持非流式请求，拿到完整回复后再按 SSE 发回客户端；等待期间每 2 秒发一条 keepalive。这样能先确认 ticket、在出错时返回普通 HTTP 状态码，并为 429/503 重试留出空间，代价是流式体验较慢。细节见[配置](docs/configuration.md#工作方式)。
+
+### 为什么不内置 HTTPS，也不推荐直接用 Caddy 反代？
+
+局域网模式是明文 HTTP，平台 API Key 和网关 key 都会经过局域网，只适合可信网络。需要加密时，推荐把网关绑定到本机 Tailscale IP，由 WireGuard 加密，网关 key 和 `/admin` 的本机限制仍然生效。
+
+Caddy 从本机反代进来时，网关会把它当成本机请求；只把 Host 改成 `127.0.0.1:8787` 会让局域网设备绕过网关 key 和 `/admin` 的来源限制。当前版本没有内置反向代理信任支持；必须用时，需要让 Caddy 自己完成认证并屏蔽 `/admin`。完整说明见[配置](docs/configuration.md#局域网访问)。
+
 ## 文档
 
 - [客户端接入](docs/clients.md)

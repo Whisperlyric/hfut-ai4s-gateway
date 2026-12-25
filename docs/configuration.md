@@ -15,7 +15,7 @@
 * **FakeIP DNS 回退**：系统 DNS 只返回 `198.18.0.0/15` 或 `28.0.0.0/8` 这类代理假地址时，网关改用 DoH 解析上游域名；其余情况继续用系统 DNS。
 
 > [!NOTE]
-> 普通 `hfut-ai4s login` 可能半秒就返回：登录浏览器的独立 profile 保留着 WebVPN 会话，ticket 仍有效时重新登录是静默的。要强制走一遍完整登录，用 `hfut-ai4s login --fresh`。
+> 普通 `hfut-ai4s login` 可能半秒就返回：登录浏览器的独立 profile 保留着 WebVPN 会话，ticket 仍有效时重新登录是静默的。要强制走一遍完整登录，用 `hfut-ai4s login --fresh`。要只清掉 ticket 和浏览器 profile、不发起登录，用 `hfut-ai4s logout`。
 
 ## 数据目录
 
@@ -25,15 +25,15 @@
 | :--- | :--- |
 | `webvpn-ticket.txt` | WebVPN ticket |
 | `admin-token.txt` | 管理接口的 token |
-| `browser-profile/` | 登录浏览器的独立 profile，保留 WebVPN 会话 |
+| `browser-profile/` | 登录浏览器的完整 profile，保留 WebVPN/CAS 会话；用 `hfut-ai4s logout` 清除 |
 | `gateway.log` | 运行日志：只有请求路径、状态和耗时 |
 | `models-cache.json` | 上一次成功获取的 `/v1/models` 列表 |
 
-整个目录就是你的登录态，请留在本机。改名前的数据目录 `hfut-ai-gateway` 会在新版本第一次成功启动时整体迁移过来。
+整个目录就是你的登录态，请留在本机。`browser-profile/` 里的内容尤其敏感：它包含 WebVPN 和 CAS 的会话 cookie，也可能包含浏览器保存的凭据；不要再备份或同步这个目录。Linux 上浏览器对这些 cookie 的加密取决于系统 keyring，没有 keyring 时会退化为弱保护。不再使用时执行 `hfut-ai4s logout`。改名前的数据目录 `hfut-ai-gateway` 会在新版本第一次成功启动时整体迁移过来。
 
 ## 局域网访问
 
-默认只监听 `127.0.0.1`，只有本机能用。手机等局域网设备需要网关监听局域网地址：
+默认只监听 `127.0.0.1`，只有本机能用。手机等局域网设备需要网关监听局域网地址。**这是明文 HTTP**：平台 API Key、网关 key 和状态页里输入的 key 都会明文经过局域网，只适合可信网络。只在可信局域网内这样开启：
 
 ```powershell
 $env:HFUT_AI_HOST = '0.0.0.0'
@@ -43,9 +43,21 @@ hfut-ai4s restart
 
 * 监听非回环地址时 `HFUT_AI_CLIENT_KEY` 必填，少于 16 个字符网关会拒绝启动。
 * 局域网设备的 `/v1/*` 和 `/panel/status` 必须带网关 key；`/admin/*` 永远只在本机可用，带管理 token 也会得到 403。
-* key 可以放在 `x-gateway-key` 请求头，与平台 API Key 分开；只有单个 key 栏位的客户端也可以把它放在 `Authorization: Bearer` 里，但 Bearer 会原样转发给平台，因此这时要把网关 key 设成与平台 API Key 相同。
+* key 可以放在 `x-gateway-key` 请求头，与平台 API Key 分开；只有单个 key 栏位的客户端也可以把它放在 `Authorization: Bearer` 里，但 Bearer 会原样转发给平台，因此这时要把网关 key 设成与平台 API Key 相同。此时经过网络的是平台 Key 本身，只应在可信网络或加密通道里这样用。
 * 本机（回环地址，或本机自己的网卡地址）访问仍然免 key，并保留 Host 必须指向本机的检查。
 * 启动时会打印本机和局域网设备使用的 Base URL。手机客户端填 `http://<电脑的局域网 IP>:8787/v1`。状态页在 `http://<电脑的局域网 IP>:8787/`，首次会要求输入网关 key，只保存在当前标签页。
+
+### 需要加密时
+
+推荐通过 Tailscale 把网关绑定到本机的 Tailscale IP，流量由 WireGuard 加密；网关 key 仍会校验，`/admin/*` 仍只在本机可用：
+
+```powershell
+$env:HFUT_AI_HOST = '<本机 Tailscale IP，例如 100.64.0.10>'
+$env:HFUT_AI_CLIENT_KEY = '<至少 16 个字符的网关 key>'
+hfut-ai4s restart
+```
+
+不建议用 Caddy 反向代理来直接“加一层 HTTPS”。Caddy 从本机连进来时网关看到的来源是 `127.0.0.1`，会按本机请求处理；把 Host 改成 `127.0.0.1:8787` 虽然能通过 Host 检查，但会让局域网设备跳过 `HFUT_AI_CLIENT_KEY`，`/admin/*` 也失去来源限制。当前版本没有内置反向代理信任支持；必须用时，应由 Caddy 自己完成认证并屏蔽 `/admin`。
 
 ## 登录自启
 
@@ -150,4 +162,5 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8787/admin/cookie' -Method Post `
 * 登录需要有人在浏览器里完成统一认证；本网关没有保存密码或识别验证码的无人值守续期
 * `/v1/models` 的缓存兜底可能已过期，或是内置的四款模型；平台恢复后应重新获取实时列表，响应头 `X-Gateway-Cached` 可用来区分
 * 状态页不显示 ticket 的过期时间：ticket 是会话 cookie，没有可读的过期时间，只显示上次校验的结果和时间
+* 网关自身不提供 HTTPS；局域网模式是明文 HTTP，跨不可信网络请按「局域网访问」的说明使用 Tailscale 或自行在前方做好认证的反向代理
 * 学校调整 WebVPN 地址、ticket 名称或登录页时，需要相应调整配置或代码

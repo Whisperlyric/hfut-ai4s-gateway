@@ -85,6 +85,9 @@ API Key    平台 API Key
 * 只有单个 key 栏位的客户端，把 `HFUT_AI_CLIENT_KEY` 设成平台 API Key 并把这个 Key 填进客户端；网关不保存这个 Key，只校验后原样转发。
 * `/admin/*` 只在本机可用；状态页 `http://<局域网 IP>:8787/` 会要求输入网关 key。
 
+> [!WARNING]
+> 上面是明文 HTTP；平台 API Key（单 key 栏位时还包括网关 key）会经过局域网。只应在可信网络内使用；需要加密时见[配置](configuration.md)中的「局域网访问」。
+
 ## Claude 与 Gemini
 
 2026 年 12 月对校方平台接口清单的核实结果：
