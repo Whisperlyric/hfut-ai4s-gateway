@@ -68,6 +68,7 @@ test('autostart on macOS writes a LaunchAgent and loads it', async () => {
     const status = collector();
     assert.equal(await main(['autostart', 'status'], { ...status, ...io }), 0);
     assert.match(text(status), new RegExp(`已开启：.*${LABEL}\\.plist`));
+    assert.equal(system.calls[system.calls.length - 1], `launchctl print gui/501/${LABEL}`);
 
     system.calls.length = 0;
     const cancelled = collector();
@@ -96,6 +97,11 @@ test('autostart on Linux writes a systemd user unit and enables it', async () =>
     assert.ok(unit.includes(`ExecStart="${process.execPath}" "${serverEntry()}"`));
     assert.deepEqual(system.calls, ['systemctl --user daemon-reload', `systemctl --user enable --now ${UNIT}`]);
 
+    const status = collector();
+    assert.equal(await main(['autostart', 'status'], { ...status, ...io }), 0, text(status));
+    assert.match(text(status), /已开启：.*hfut-ai4s-gateway\.service/);
+    assert.equal(system.calls[system.calls.length - 1], `systemctl --user is-enabled ${UNIT}`);
+
     system.calls.length = 0;
     const cancelled = collector();
     assert.equal(await main(['autostart', 'off'], { ...cancelled, ...io }), 0);
@@ -103,6 +109,46 @@ test('autostart on Linux writes a systemd user unit and enables it', async () =>
     assert.deepEqual(system.calls, [`systemctl --user disable --now ${UNIT}`, 'systemctl --user daemon-reload']);
   } finally {
     restoreXdg();
+    removeDir(home);
+  }
+});
+
+test('autostart status reports a Linux unit that systemd disabled', async () => {
+  const home = tempDir();
+  const restoreXdg = isolateXdgConfigHome(home);
+  const io = { platform: 'linux' as NodeJS.Platform, homeDir: home, run: fakeSystem().run, config: config(home) };
+  try {
+    assert.equal(await main(['autostart', 'on'], { ...collector(), ...io }), 0);
+    const disabled = fakeSystem({
+      [`systemctl --user is-enabled ${UNIT}`]: { status: 1, stdout: 'disabled\n', stderr: '' },
+    });
+    const out = collector();
+    assert.equal(await main(['autostart', 'status'], { ...out, ...io, run: disabled.run }), 0);
+    assert.match(text(out), /已安装但未启用/);
+  } finally {
+    restoreXdg();
+    removeDir(home);
+  }
+});
+
+test('autostart status reports a macOS agent that launchd has not loaded', async () => {
+  const home = tempDir();
+  const io = {
+    platform: 'darwin' as NodeJS.Platform,
+    homeDir: home,
+    uid: 501,
+    run: fakeSystem().run,
+    config: config(home),
+  };
+  try {
+    assert.equal(await main(['autostart', 'on'], { ...collector(), ...io }), 0);
+    const unloaded = fakeSystem({
+      [`launchctl print gui/501/${LABEL}`]: { status: 113, stdout: '', stderr: 'Could not find service' },
+    });
+    const out = collector();
+    assert.equal(await main(['autostart', 'status'], { ...out, ...io, run: unloaded.run }), 0);
+    assert.match(text(out), /已安装但未加载/);
+  } finally {
     removeDir(home);
   }
 });

@@ -57,7 +57,7 @@ hfut-ai4s restart
 | macOS | `~/Library/LaunchAgents/io.github.whisperlyric.hfut-ai4s-gateway.plist` | 用 `launchctl bootstrap` 载入当前用户 |
 | Linux | `~/.config/systemd/user/hfut-ai4s-gateway.service`（或 `$XDG_CONFIG_HOME` 下） | 用 `systemctl --user enable --now` 启用 |
 
-`hfut-ai4s autostart status` 查看状态，`autostart off` 取消。
+`hfut-ai4s autostart status` 查看状态，`autostart off` 取消。状态在 macOS 和 Linux 上会向 `launchctl` / `systemctl` 确认是否已加载或启用；系统工具不可用时退回检查文件是否存在。
 
 > [!IMPORTANT]
 > 自启使用当前用户的登录会话。Windows 服务运行在独立的会话里，登录浏览器的窗口用户看不到。

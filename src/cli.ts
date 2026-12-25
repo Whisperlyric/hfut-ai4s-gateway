@@ -552,6 +552,10 @@ function runCommand(file: string, args: string[]): CommandResult {
 
 const failed = (result: CommandResult): boolean => Boolean(result.error) || result.status !== 0;
 
+/** True when the service manager could not be run at all, so only the file check is available. */
+const managerMissing = (result: CommandResult): boolean =>
+  result.status === null || result.error?.code === 'ENOENT';
+
 function describe(result: CommandResult, command: string): string {
   if (result.error?.code === 'ENOENT') return `未找到 ${command}`;
   return String(result.stderr || result.stdout || result.error?.message || `${command} 的退出码是 ${result.status}`).trim();
@@ -628,6 +632,17 @@ function autostartMac(io: CliIo, action: 'on' | 'off', file: string, run: Runner
   return 0;
 }
 
+/** A file left after a manual bootout is not a loaded agent; ask launchd before reporting it as on. */
+function autostartMacStatus(io: CliIo, file: string, run: Runner): string {
+  if (!fs.existsSync(file)) return '未开启。';
+  const uid = io.uid ?? process.getuid?.();
+  if (uid === undefined) return `已安装，但无法确认是否已加载：${file}`;
+  const result = run('launchctl', ['print', `gui/${uid}/${LAUNCH_AGENT_LABEL}`]);
+  if (managerMissing(result)) return `已安装，但无法确认是否已加载：${file}（${describe(result, 'launchctl')}）`;
+  if (result.status === 0) return `已开启：${file}`;
+  return `已安装但未加载：${file}（${describe(result, 'launchctl')}）`;
+}
+
 function autostartLinux(io: CliIo, action: 'on' | 'off', file: string, run: Runner): number {
   const unit = `${pkg.name}.service`;
   if (action === 'off') {
@@ -652,6 +667,16 @@ function autostartLinux(io: CliIo, action: 'on' | 'off', file: string, run: Runn
   io.print('已开启：登录 Linux 后在后台启动网关。');
   io.print(`配置文件：${file}`);
   return 0;
+}
+
+/** The unit file can stay after `systemctl disable`; report what systemd thinks as well. */
+function autostartLinuxStatus(file: string, run: Runner): string {
+  if (!fs.existsSync(file)) return '未开启。';
+  const unit = `${pkg.name}.service`;
+  const result = run('systemctl', ['--user', 'is-enabled', unit]);
+  if (managerMissing(result)) return `已安装，但无法确认是否已启用：${file}（${describe(result, 'systemctl')}）`;
+  if (result.status === 0) return `已开启：${file}`;
+  return `已安装但未启用：${file}（${describe(result, 'systemctl')}）`;
 }
 
 const AUTOSTART_ACTIONS = ['on', 'off', 'status'] as const;
@@ -698,7 +723,7 @@ async function cmdAutostart(io: CliIo, action: string): Promise<number> {
   }
 
   if (kind === 'status') {
-    io.print(fs.existsSync(file) ? `已开启：${file}` : '未开启。');
+    io.print(platform === 'darwin' ? autostartMacStatus(io, file, run) : autostartLinuxStatus(file, run));
     return 0;
   }
   return platform === 'darwin' ? autostartMac(io, kind, file, run) : autostartLinux(io, kind, file, run);
