@@ -2,6 +2,7 @@ import http from 'node:http';
 import https from 'node:https';
 import zlib from 'node:zlib';
 import { RequestAbortedError } from './errors.ts';
+import { createResolver, type ResolvedAddress } from './resolve.ts';
 import { isAbortError } from './util.ts';
 
 export interface UpstreamRequest {
@@ -26,9 +27,49 @@ export interface UpstreamResponse {
 const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_BODY_BYTES = 64 * 1024 * 1024;
+/** AliDNS's JSON endpoint, reached by IP: a lookup of its own name would be hijacked like any other. */
+const DEFAULT_DOH_URL = 'https://223.5.5.5/resolve';
 
-const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 4 });
-const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 4 });
+/**
+ * Asks a DNS-over-HTTPS resolver for the addresses of a name. An empty result means the
+ * resolver answered but knows of no such record; a rejection means it could not be asked.
+ */
+export async function askDoh(baseUrl: string, hostname: string): Promise<ResolvedAddress[]> {
+  const query = async (type: 'A' | 'AAAA'): Promise<ResolvedAddress[]> => {
+    const url = new URL(baseUrl);
+    url.searchParams.set('name', hostname);
+    url.searchParams.set('type', type);
+    const response = await requestBuffered({
+      url: url.toString(),
+      method: 'GET',
+      headers: { Accept: 'application/dns-json' },
+      timeoutMs: 5000,
+      connectTimeoutMs: 5000,
+      maxBodyBytes: 64 * 1024,
+    });
+    const answer = parse(response.body.toString('utf8')) as { Status?: number; Answer?: { type?: number; data?: string }[] };
+    if (response.status !== 200 || answer?.Status !== 0 || !Array.isArray(answer.Answer)) return [];
+    return answer.Answer.filter((entry) => entry.type === (type === 'A' ? 1 : 28) && typeof entry.data === 'string').map(
+      (entry) => ({ address: entry.data as string, family: type === 'A' ? 4 : 6 }) as ResolvedAddress,
+    );
+  };
+  const [ipv4, ipv6] = await Promise.all([query('A'), query('AAAA')]);
+  return [...ipv4, ...ipv6];
+}
+
+function parse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+// Set to an empty string to turn the fallback off; see createResolver for when it is used.
+const DOH_URL = process.env.HFUT_AI_DOH_URL ?? DEFAULT_DOH_URL;
+const lookup = createResolver(DOH_URL ? { doh: (hostname) => askDoh(DOH_URL, hostname) } : {});
+const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 4, lookup });
+const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 4, lookup });
 
 function decodeBody(body: Buffer, encoding: string | undefined): Buffer {
   if (!encoding) return body;

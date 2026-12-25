@@ -51,6 +51,7 @@ https://webvpn.hfut.edu.cn/http/77726476706e69737468656265737421a1a013d274612602
 | :--- | :--- | :--- |
 | `HFUT_AI_HOST` | `127.0.0.1` | 监听地址；非回环地址时开启局域网访问 |
 | `HFUT_AI_CLIENT_KEY` | 空 | 局域网设备的网关 key，至少 16 个字符；监听非回环地址时必填 |
+| `HFUT_AI_DOH_URL` | `https://223.5.5.5/resolve` | 系统 DNS 返回 FakeIP 时使用的 DoH 地址；设为空字符串关闭 |
 | `HFUT_AI_PORT` | `8787` | 本地监听端口 |
 | `HFUT_AI_DATA_DIR` | 系统用户数据目录 | 数据目录 |
 | `HFUT_AI_WEBVPN_BASE` | 上述 WebVPN `/v1` 地址 | 上游地址 |
